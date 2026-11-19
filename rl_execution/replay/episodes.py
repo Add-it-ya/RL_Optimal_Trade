@@ -262,7 +262,9 @@ class EpisodeStore:
         policies trained with a varying volatility input).  ``imbalance``: ``"flow"`` (the
         standardised taker-flow imbalance of the bin that just ended), ``"zero"`` or
         ``"shuffled"`` (another window's flow, same symbol and split).  ``path``: ``"real"``
-        or ``"shuffled"`` (the window's holding-step moves in a random order: a placebo).
+        or ``"shuffled"`` (a placebo: the window's 19 holding-step bins in a random order, each
+        bin's move together with its own flow, so any link across bins is broken and the
+        link within a bin kept).
 
         Every store built from the same bins keeps the same windows in the same order,
         whatever these options, so window ``w`` is the same real window in all of them.
@@ -427,6 +429,9 @@ MODES = ("normalised", "raw")
 SIGMA_ESTIMATORS = ("flat", "ewma_1d", "ewma_2d", "ewma_4d")
 IMBALANCE_VARIANTS = ("flow", "zero", "shuffled")
 PATH_VARIANTS = ("real", "shuffled")
+#: Version of the real-data build; a cached store built by another version is rebuilt.
+#: 2: the path placebo shuffles whole bins (each move with its own flow).
+STORE_VERSION = 2
 #: The simulator's ambient volume level that real volumes are rescaled to (recorded only).
 _VOLUME_LEVEL = 2000.0
 
@@ -573,11 +578,12 @@ def build_windows(
         n = w0.size
         close = price[w0[:, None] + k_pts]
         rel = close / close[:, :1] - 1.0
-        if path == "shuffled":  # placebo: the same moves in a random order
+        perms = None
+        if path == "shuffled":  # placebo: the window's bins in a random order
             rng = np.random.default_rng([shuffle_seed, 1])
+            perms = np.stack([rng.permutation(horizon - 1) for _ in range(n)])
             inc = np.diff(rel, axis=1)
-            for w in range(n):
-                inc[w, : horizon - 1] = inc[w, rng.permutation(horizon - 1)]
+            inc[:, : horizon - 1] = np.take_along_axis(inc[:, : horizon - 1], perms, axis=1)
             rel = np.concatenate([np.zeros((n, 1)), np.cumsum(inc, axis=1)], axis=1)
         s_steps = np.tile(sig[w0][:, None], (1, points - 1))
         if seasonal:
@@ -599,6 +605,11 @@ def build_windows(
 
         z = (q[w0[:, None] + k_pts] - flow_mean[w0][:, None]) / flow_sd[w0][:, None]
         imb = np.clip(z, -1.0, 1.0)
+        if perms is not None:
+            # a bin's flow travels with its own move (the flow seen at t_{k+1} is that of the
+            # bin [t_k, t_{k+1})); shuffling the moves alone would carry that same-bin link
+            # into the future and manufacture a signal the real path does not have
+            imb[:, 1:horizon] = np.take_along_axis(imb[:, 1:horizon], perms, axis=1)
         if imbalance == "zero":
             imb = np.zeros_like(imb)
         elif imbalance == "shuffled":
@@ -638,6 +649,7 @@ def build_windows(
 
     build_args = {
         "source": "bins",
+        "version": STORE_VERSION,
         "bins_sha256": frame_sha256(bins[list(BIN_COLUMNS)]),
         "mode": mode,
         "liquidity": liquidity,

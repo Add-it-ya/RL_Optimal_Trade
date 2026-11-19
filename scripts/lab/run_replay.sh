@@ -26,8 +26,8 @@ case "$SPLIT" in
   *) echo "SPLIT must be validation or test" >&2; exit 2 ;;
 esac
 # The validation value of P3b (TWAP's sd of IS over the model's), frozen in
-# docs/prereg/real_data_replay.md before the test split is scored.
-P3B_REFERENCE="${P3B_REFERENCE:-}"
+# docs/prereg/real_data_replay.md (section 6) before the test split is scored.
+P3B_REFERENCE="${P3B_REFERENCE:-1.072}"
 
 if [ "$SPLIT" = test ]; then
   if [ -n "$(git status --porcelain)" ]; then
@@ -70,7 +70,7 @@ run() {  # name, report arguments (one string), then rlx replay arguments
   $RLX replay-report --results "$OUT/$name" $report
 }
 p3b=""
-if [ -n "$P3B_REFERENCE" ]; then p3b="--p3b-reference $P3B_REFERENCE"; fi
+if [ "$SPLIT" = test ]; then p3b="--p3b-reference $P3B_REFERENCE"; fi
 run r1 "$p3b" --experiment $R1
 run r1_raw "" --experiment $R1 --mode raw
 run r2 "" --experiment e3 --mode raw --seasonal --liquidity default

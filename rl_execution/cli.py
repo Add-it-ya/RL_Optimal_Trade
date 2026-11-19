@@ -977,7 +977,9 @@ def cmd_data_report(args) -> None:
         "Pearson correlation of the imbalance feature at each decision time with the next "
         "step's move (the IC), with a 95% interval that resamples days. The simulator's "
         "default IC is 0.075 and the E2 sweep spans 0.025-0.20; its feature's persistence is "
-        "0.85. `prev_move_ic` (context only, no policy sees it) is the same for the previous "
+        "0.85. `same_bin_corr` is the flow of a bin against that same bin's move (order flow "
+        "moving the price as it trades, not a forecast). `prev_move_ic` (context only, no "
+        "policy sees it) is the IC of the previous "
         "step's move.",
         "",
         rr.markdown_table(
@@ -1056,7 +1058,10 @@ def replay_store(args):
     path = Path(args.data_dir) / "stores" / name
     if path.with_suffix(".npz").exists() and path.with_suffix(".parquet").exists():
         store = EpisodeStore.load(path)
+        from rl_execution.replay.episodes import STORE_VERSION
+
         args_ok = all(store.build_args.get(k) == v for k, v in options.items())
+        args_ok &= store.build_args.get("version") == STORE_VERSION
         if args_ok and store.build_args.get("bins_sha256") == manifest["bins_sha256"]:
             return store, path, manifest
     store = EpisodeStore.build(load_bins(processed), **options)

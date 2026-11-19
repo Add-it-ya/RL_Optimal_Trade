@@ -80,11 +80,15 @@ def signal_ic(
 
     Pooled, by symbol and by year, over the holding steps of every window (sell side; the
     mirror only flips both signs).  ``persistence`` is the feature's lag-1 autocorrelation
-    from one decision time to the next.  Also, for context only (no policy sees it), the IC
-    of the previous step's move.
+    from one decision time to the next.  ``same_bin_corr`` is the correlation of a bin's flow
+    with that same bin's move (the flow seen at ``t_{k+1}`` with the move over
+    ``[t_k, t_{k+1})``): order flow moves the price as it happens, which is not a forecast.
+    Also, for context only (no policy sees it), the IC of the previous step's move.
     """
     frame = store.frame(split)
-    imb = store.arrays(split)["imbalance"][:, : horizon - 1]
+    full = store.arrays(split)["imbalance"]
+    imb = full[:, : horizon - 1]
+    own = full[:, 1:horizon]  # the flow of the bin each move happened in
     moves = step_moves(store, split, horizon)
     prev = np.concatenate([np.full((moves.shape[0], 1), np.nan), moves[:, :-1]], axis=1)
     rows_days = np.repeat(frame["date"].to_numpy(), horizon - 1)
@@ -103,6 +107,7 @@ def signal_ic(
         p = prev.ravel()[sel]
         ok = np.isfinite(p)
         pic, plo, phi = _corr_by_day(p[ok], y[ok], rows_days[sel][ok], n_boot, 1)
+        same = float(np.corrcoef(own.ravel()[sel], y)[0, 1])
         out.append(
             {
                 "group": label,
@@ -110,6 +115,7 @@ def signal_ic(
                 "ic": ic,
                 "ic_ci_low": lo,
                 "ic_ci_high": hi,
+                "same_bin_corr": same,
                 "persistence": _lag1(imb[mask]),
                 "feature_sd": float(np.std(x)),
                 "share_clipped": float(np.mean(np.abs(x) >= 1.0)),

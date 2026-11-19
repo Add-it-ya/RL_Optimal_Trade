@@ -98,6 +98,13 @@ def test_imbalance_and_path_variants(store, bins):
     np.testing.assert_allclose(np.sort(np.diff(a[:, :20])), np.sort(np.diff(b[:, :20])), atol=1e-9)
     np.testing.assert_allclose(a[:, 19], b[:, 19], atol=1e-9)  # same moves, same end point
     assert not np.allclose(a[:, 10], b[:, 10])
+    # whole bins are shuffled: each move keeps its own bin's flow (seen one point later)
+    ia, ib = store.arrays("validation")["imbalance"], placebo.arrays("validation")["imbalance"]
+    for w in range(a.shape[0]):
+        pairs_a = sorted(zip(np.round(np.diff(a[w, :20]), 9), ia[w, 1:20]))
+        pairs_b = sorted(zip(np.round(np.diff(b[w, :20]), 9), ib[w, 1:20]))
+        assert pairs_a == pairs_b
+    np.testing.assert_array_equal(ia[:, [0, 20, 21]], ib[:, [0, 20, 21]])
 
 
 def test_filters_drop_bad_windows_and_count_them(bins):
