@@ -1140,6 +1140,8 @@ def cmd_replay(args) -> None:
             **_store_options(args),
             "windows": n_windows,
             "experiments": experiments,
+            "baselines": list(baselines),
+            "fit_windows": int(args.fit_windows),
             "store_fingerprint": store.fingerprint(),
             "store": store.build_args,
             "bins_sha256": manifest["bins_sha256"],
@@ -1169,9 +1171,8 @@ def cmd_replay_report(args) -> None:
     seeds = rr.per_seed_gaps(episodes, args.benchmark, args.metric)
     seeds.to_csv(res_dir / "per_seed.csv", index=False)
     if meta.get("split") == "test":  # the sub-table scripts/reproduce_real.py --quick checks
-        quick = episodes[episodes["window"] < args.quick_windows]
-        rr.per_seed_gaps(quick, args.benchmark, args.metric).to_csv(
-            res_dir / "per_seed_quick.csv", index=False
+        rr.quick_table(episodes, args.quick_windows, args.benchmark, args.metric).to_csv(
+            res_dir / "quick.csv", index=False
         )
     parts = [f"# Replay: `{res_dir.name}`", ""] + rr.summary_lines(meta) + [""]
     cols = ["strategy", "n_seeds", "n_degenerate", "J_bps", "IS_bps", "IS_std", "IS_cvar95"]
@@ -1205,6 +1206,7 @@ def cmd_replay_report(args) -> None:
         "",
     ]
     names = set(episodes["strategy"])
+    risk = None
     if {"TWAP", "AlmgrenChriss"} <= names and meta.get("mode") == "normalised":
         risk = rr.risk_statistics(
             episodes,
@@ -1233,6 +1235,44 @@ def cmd_replay_report(args) -> None:
             "## By volatility band (forecast / training volatility)",
             "",
             rr.markdown_table(bands, decimals={"gap": 2, "ci_low": 2, "ci_high": 2}),
+            "",
+        ]
+    if risk is not None and set(episodes["agent"]) & set(rr.SIM_REFERENCES):
+        rules = rr.reading_rules(
+            episodes,
+            table,
+            risk,
+            sim_root=Path(args.sim_root) if args.sim_root else None,
+            p3b_reference=args.p3b_reference,
+            benchmark=args.benchmark,
+        )
+        rules.to_csv(res_dir / "rules.csv", index=False)
+        parts += [
+            "## Pre-registered reading rules",
+            "",
+            "P1-P5 of `docs/prereg/real_data_replay.md`, evaluated mechanically. Intervals "
+            "resample days and training seeds; `p_value` is the equivalence p-value for P1 and "
+            "the two-sided p-value of 'no difference' otherwise; `p_holm` adjusts the headline "
+            f"policy's P1, P4 and P5 together ({rr.HEADLINE}).",
+            "",
+            rr.markdown_table(
+                rules,
+                decimals={c: 3 for c in ("value", "ci_low", "ci_high", "p_value", "p_holm")},
+            ),
+            "",
+        ]
+    if args.paired_with:
+        shuffled = pd.read_parquet(Path(args.paired_with) / "episodes.parquet")
+        value = rr.signal_value(episodes, shuffled, metric=args.metric)
+        value.to_csv(res_dir / "signal_value.csv", index=False)
+        parts += [
+            "## Value of the real signal (R3b)",
+            "",
+            f"`value` = J with the shuffled signal minus J with the real one, paired by window "
+            f"and direction against `{Path(args.paired_with).name}` (positive = the real signal "
+            "lowers the cost). Intervals resample days and training seeds.",
+            "",
+            rr.markdown_table(value, decimals={c: 3 for c in ("value", "ci_low", "ci_high")}),
             "",
         ]
     beta = meta.get("params", {}).get("SignalRule", {}).get("beta")
@@ -1376,6 +1416,20 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["objective_bps", "implementation_shortfall_bps"],
     )
     rr.add_argument("--quick-windows", type=int, default=4000)
+    rr.add_argument(
+        "--sim-root", default=str(RESULTS_DIR), help="committed simulator results (for P1b)"
+    )
+    rr.add_argument(
+        "--p3b-reference",
+        type=float,
+        default=None,
+        help="TWAP's sd / model on validation, frozen in the pre-registration (P3b)",
+    )
+    rr.add_argument(
+        "--paired-with",
+        default=None,
+        help="R3b: a run on the same windows with the shuffled signal (value of the signal)",
+    )
     rr.set_defaults(func=cmd_replay_report)
 
     dr = sub.add_parser("data-report", help="real windows vs the simulator's; the signal's IC")

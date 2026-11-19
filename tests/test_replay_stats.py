@@ -144,3 +144,109 @@ def test_replay_episodes_carry_an_exact_cost_decomposition():
     twap = e[e["strategy"] == "TWAP"]
     pair = twap["timing_exo_bps"].to_numpy().reshape(-1, 2).sum(axis=1)
     assert np.max(np.abs(pair)) <= 1e-9  # a fixed schedule: the mirror cancels the timing
+
+
+def test_the_equivalence_pvalue_matches_the_interval_rule():
+    tight = np.random.default_rng(0).normal(0.1, 0.1, 5000)  # 95% interval ~[-0.1, 0.3]
+    assert rs.inside(rs.percentile_ci(tight)) == "inside" and rs.tost_pvalue(tight) < 0.05
+    wide = np.random.default_rng(1).normal(0.3, 0.2, 5000)  # ~[-0.1, 0.7]
+    assert rs.inside(rs.percentile_ci(wide)) == "inconclusive" and rs.tost_pvalue(wide) > 0.05
+
+
+def _rule_episodes(gap=0.1, timing=0.0, n=3000, seeds=(0, 1, 2)):
+    rng = np.random.default_rng(0)
+    base, timing_base, dates = rng.normal(30, 50, n), rng.normal(0, 40, n), np.arange(n) // 30
+    rows = []
+
+    def add(name, agent, seed, j, t):
+        rows.append(
+            pd.DataFrame(
+                {
+                    "regime": "real",
+                    "strategy": name,
+                    "agent": agent,
+                    "seed": seed,
+                    "episode": np.arange(n),
+                    "date": dates,
+                    "objective_bps": j,
+                    "timing_exo_bps": t,
+                }
+            )
+        )
+
+    add("AlmgrenChriss", "AlmgrenChriss", np.nan, base, timing_base)
+    for s in seeds:
+        add(
+            f"VecPPO@e1t_C/s{s}",
+            "VecPPO@e1t_C",
+            float(s),
+            base + gap + rng.normal(0, 0.5, n),
+            timing_base + timing + rng.normal(0, 0.5, n),
+        )
+    return pd.concat(rows, ignore_index=True)
+
+
+RISK = {
+    "sd_ratio": 0.73,
+    "sd_ratio_ci_low": 0.70,
+    "sd_ratio_ci_high": 0.76,
+    "twap_sd_vs_model": 1.10,
+    "twap_sd_vs_model_ci_low": 1.05,
+    "twap_sd_vs_model_ci_high": 1.15,
+    "mv_gap": -3.0,
+    "mv_gap_ci_low": -4.0,
+    "mv_gap_ci_high": -2.0,
+    "mv_gap_p": 0.001,
+}
+
+
+def test_reading_rules_apply_the_preregistered_bars(tmp_path):
+    from rl_execution.replay.report import reading_rules
+
+    (tmp_path / "e1t_C").mkdir()
+    pd.DataFrame(
+        {"agent": "VecPPO", "seed": [0, 1, 2], "vs_AlmgrenChriss": [0.05, 0.10, 0.15]}
+    ).to_csv(tmp_path / "e1t_C" / "per_seed.csv", index=False)
+    comparison = pd.DataFrame(
+        {"strategy": ["VecPPO@e1t_C"], "n_degenerate": [0], "L1_vs_AC": [0.04]}
+    )
+    rules = reading_rules(
+        _rule_episodes(gap=0.1), comparison, RISK, sim_root=tmp_path, p3b_reference=1.05
+    ).set_index("rule")
+    assert rules.loc["P1", "verdict"] == "transfers"
+    assert rules.loc["P1", "value"] == pytest.approx(0.1, abs=0.03)
+    assert rules.loc["P1b", "value"] == pytest.approx(0.0, abs=0.03)
+    assert rules.loc["P1b", "verdict"] == "not flagged"
+    assert rules.loc["P2", "verdict"] == "pass"
+    assert rules.loc["P3a", "verdict"] == "risk reduction holds"
+    assert rules.loc["P3b", "verdict"] == "risk scale stable"  # 1.10 / 1.05 = 1.048
+    assert rules.loc["P4", "verdict"].startswith("negative")
+    assert rules.loc["P5", "verdict"] == "covers 0"
+    assert rules["p_holm"].notna().sum() == 3  # P1, P4, P5 of the headline policy
+
+    far = reading_rules(_rule_episodes(gap=1.5, timing=-2.0), comparison, RISK, tmp_path)
+    far = far.set_index("rule")
+    assert far.loc["P1", "verdict"] == "does not transfer"
+    assert far.loc["P1b", "verdict"] == "flagged"
+    assert far.loc["P5", "verdict"].startswith("below 0")
+    assert far.loc["P3b", "verdict"] == "reference value (validation)"
+    degenerate = comparison.assign(n_degenerate=[2])
+    assert (
+        reading_rules(_rule_episodes(), degenerate, None).set_index("rule").loc["P2", "verdict"]
+        == "fail"
+    )
+
+
+def test_signal_value_pairs_real_and_shuffled_runs():
+    from rl_execution.replay.report import signal_value
+
+    real = _rule_episodes(gap=0.0)
+    shuffled = real.copy()
+    worse = shuffled["agent"] == "VecPPO@e1t_C"
+    shuffled.loc[worse, "objective_bps"] += 0.3  # the real signal saves 0.3 bps
+    table = signal_value(real, shuffled).set_index("strategy")
+    assert table.loc["VecPPO@e1t_C", "value"] == pytest.approx(0.3)
+    assert table.loc["VecPPO@e1t_C", "ci_low"] > 0
+    assert (
+        table.loc["AlmgrenChriss", "value"] == 0.0 and table.loc["AlmgrenChriss", "p_value"] == 1.0
+    )

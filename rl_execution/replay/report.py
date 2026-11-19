@@ -9,7 +9,8 @@ path did to its schedule (``timing_exo``) and what the impact model charged.
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -29,40 +30,58 @@ def _aligned(frame: pd.DataFrame, column: str) -> pd.DataFrame:
     return frame.pivot(index="strategy", columns="episode", values=column)
 
 
+def paired_gap_draws(
+    episodes: pd.DataFrame,
+    agent: str,
+    benchmark: str,
+    column: str,
+    n_boot: int = 5_000,
+    offsets: Optional[Mapping[int, float]] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """``(per-seed gap matrix, bootstrap draws of its mean)`` of ``agent`` to ``benchmark``.
+
+    A multi-seed agent gets the two-way (days x seeds) bootstrap; a baseline the
+    day-cluster bootstrap.  Episodes are paired by their ``episode`` index.  ``offsets``
+    (``{seed: value}``) is subtracted from each seed's gaps first -- e.g. that seed's gap on
+    the simulator, which turns the gap into the shift between the two (P1b).
+    """
+    bench_rows = episodes[episodes["strategy"] == benchmark].set_index("episode")
+    bench = bench_rows[column]
+    grp = episodes[episodes["agent"] == agent]
+    matrix = _aligned(grp, column).reindex(columns=bench.index)
+    gaps = matrix.to_numpy(dtype=float) - bench.to_numpy(dtype=float)[None, :]
+    if offsets is not None:
+        seeds = grp.groupby("strategy")["seed"].first().reindex(matrix.index)
+        gaps = gaps - np.array([offsets[int(s)] for s in seeds])[:, None]
+    days = bench_rows.loc[bench.index, "date"].to_numpy()
+    trained = bool(grp["seed"].notna().any())
+    if trained and gaps.shape[0] > 1:
+        draws = rs.two_way_bootstrap_draws(gaps, days, n_boot=n_boot, rng=0)
+    else:
+        draws = rs.cluster_bootstrap_draws(gaps.mean(axis=0), days, n_boot=n_boot, rng=0)
+    return gaps, draws
+
+
 def paired_gap_stats(
     episodes: pd.DataFrame,
     agent: str,
     benchmark: str,
     column: str,
     n_boot: int = 5_000,
+    offsets: Optional[Mapping[int, float]] = None,
+    margin: float = rs.EQUIVALENCE_MARGIN,
 ) -> Dict[str, float]:
-    """Mean paired gap of ``agent`` to ``benchmark`` in ``column``, with real-data intervals.
-
-    A multi-seed agent gets the two-way (days x seeds) bootstrap; a baseline the
-    day-cluster bootstrap.  Episodes are paired by their ``episode`` index.
-    """
-    bench = episodes[episodes["strategy"] == benchmark].set_index("episode")[column]
-    grp = episodes[episodes["agent"] == agent]
-    matrix = _aligned(grp, column)
-    matrix = matrix.reindex(columns=bench.index)
-    gaps = matrix.to_numpy(dtype=float) - bench.to_numpy(dtype=float)[None, :]
-    days = (
-        episodes[episodes["strategy"] == benchmark]
-        .set_index("episode")
-        .loc[bench.index, "date"]
-        .to_numpy()
-    )
-    trained = bool(grp["seed"].notna().any())
-    if trained and gaps.shape[0] > 1:
-        draws = rs.two_way_bootstrap_draws(gaps, days, n_boot=n_boot, rng=0)
-    else:
-        draws = rs.cluster_bootstrap_draws(gaps.mean(axis=0), days, n_boot=n_boot, rng=0)
+    """Mean paired gap with its real-data interval, a two-sided p-value for "no gap" and
+    the equivalence p-value ``tost_p`` (below 0.05 exactly when the 95% interval lies
+    inside ``+-margin``)."""
+    gaps, draws = paired_gap_draws(episodes, agent, benchmark, column, n_boot, offsets)
     lo, hi = rs.percentile_ci(draws)
     return {
         "gap": float(np.mean(gaps.mean(axis=1))),
         "ci_low": lo,
         "ci_high": hi,
         "p_value": rs.bootstrap_pvalue(draws) if np.any(gaps != 0) else 1.0,
+        "tost_p": rs.tost_pvalue(draws, margin),
         "n_episodes": int(gaps.shape[1]),
     }
 
@@ -147,6 +166,36 @@ def per_seed_gaps(
         timing.append(float((run - bench.reindex(run.index)).mean()))
     table[f"timing_vs_{benchmark}"] = timing
     return table
+
+
+def quick_table(
+    episodes: pd.DataFrame,
+    max_window: int,
+    benchmark: str = "AlmgrenChriss",
+    metric: str = "objective_bps",
+) -> pd.DataFrame:
+    """Every strategy on the first ``max_window`` windows: mean J, IS and paired gap.
+
+    Written next to a committed test-split run so ``scripts/reproduce_real.py --quick`` can
+    re-score that prefix (a random sample, given the store's window order) and compare.
+    """
+    sub = episodes[episodes["window"] < max_window]
+    bench = sub[sub["strategy"] == benchmark].set_index("episode")[metric]
+    rows = []
+    for name, run in sub.groupby("strategy", sort=False):
+        r = run.set_index("episode")
+        rows.append(
+            {
+                "strategy": name,
+                "agent": r["agent"].iloc[0],
+                "seed": r["seed"].iloc[0],
+                "n_episodes": len(r),
+                "J_bps": float(r[metric].mean()),
+                "IS_bps": float(r["implementation_shortfall_bps"].mean()),
+                f"vs_{benchmark}": float((r[metric] - bench.reindex(r.index)).mean()),
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 def band_comparison(
@@ -235,8 +284,239 @@ def risk_statistics(
     for key in ("sd_ratio", "twap_sd_vs_model", "mv_gap"):
         lo, hi = rs.percentile_ci(draws[key])
         out[key], out[f"{key}_ci_low"], out[f"{key}_ci_high"] = float(point[key][0]), lo, hi
+    out["mv_gap_p"] = rs.bootstrap_pvalue(draws["mv_gap"])
     out["sd_ac"], out["sd_twap"] = float(point["sd_ac"][0]), float(point["sd_twap"][0])
     return out
+
+
+# --------------------------------------------------------------------------- reading rules
+#: R1's policy families, the committed simulator result each is compared with (P1b) and its
+#: agent name there.  The tuned VecPPO is the headline.
+SIM_REFERENCES: Dict[str, Tuple[str, str]] = {
+    "VecPPO@e1t_C": ("e1t_C", "VecPPO"),
+    "PPO@e1b_5m": ("e1b_5m_10seed", "PPO"),
+    "PPO@e1": ("e1", "PPO"),
+    "DoubleDQN@e1": ("e1", "DoubleDQN"),
+}
+HEADLINE = "VecPPO@e1t_C"
+SHIFT_FLAG = 0.25  # P1b: |shift| above this many bps is flagged
+SD_RATIO_BAND = (0.66, 0.80)  # P3a: "risk reduction holds"
+RISK_SCALE_TOLERANCE = 0.10  # P3b: within +-10% of the validation value
+L1_BAR = 0.10  # P2
+
+
+def sim_seed_gaps(
+    sim_root: Path, experiment: str, agent: str, benchmark: str = "AlmgrenChriss"
+) -> Dict[int, float]:
+    """``{seed: gap to benchmark}`` of a committed simulator result (its ``per_seed.csv``)."""
+    table = pd.read_csv(Path(sim_root) / experiment / "per_seed.csv")
+    sub = table[table["agent"] == agent]
+    return {int(s): float(v) for s, v in zip(sub["seed"], sub[f"vs_{benchmark}"])}
+
+
+def _as_count(value) -> int:
+    """A count cell of a comparison table: an int, a float such as 2.0 (pandas upcasts a
+    numeric row), or "—" for a baseline, which has no seeds (0)."""
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _sign_verdict(lo: float, hi: float, below: str, covers: str, above: str) -> str:
+    if hi < 0:
+        return below
+    if lo > 0:
+        return above
+    return covers
+
+
+def reading_rules(
+    episodes: pd.DataFrame,
+    comparison: pd.DataFrame,
+    risk: Optional[Dict[str, float]],
+    sim_root: Optional[Path] = None,
+    p3b_reference: Optional[float] = None,
+    benchmark: str = "AlmgrenChriss",
+    n_boot: int = 5_000,
+) -> pd.DataFrame:
+    """P1-P5 of the pre-registration, evaluated mechanically on an R1-type run.
+
+    One row per (family, rule).  ``p_holm`` adjusts the headline family's three tested
+    statements (P1 equivalence, P4, P5) together, as pre-registered.
+    """
+    rows: List[Dict[str, object]] = []
+    comp = comparison.set_index("strategy")
+    for agent, (experiment, sim_agent) in SIM_REFERENCES.items():
+        if agent not in comp.index:
+            continue
+        gap = paired_gap_stats(episodes, agent, benchmark, "objective_bps", n_boot)
+        verdict = {"inside": "transfers", "outside": "does not transfer"}.get(
+            rs.inside((gap["ci_low"], gap["ci_high"])), "inconclusive"
+        )
+        rows.append(
+            {
+                "family": agent,
+                "rule": "P1",
+                "statistic": f"gap to {benchmark} in J (bps)",
+                "value": gap["gap"],
+                "ci_low": gap["ci_low"],
+                "ci_high": gap["ci_high"],
+                "p_value": gap["tost_p"],
+                "verdict": verdict,
+            }
+        )
+        if sim_root is not None and (Path(sim_root) / experiment / "per_seed.csv").exists():
+            offsets = sim_seed_gaps(Path(sim_root), experiment, sim_agent, benchmark)
+            shift = paired_gap_stats(
+                episodes, agent, benchmark, "objective_bps", n_boot, offsets=offsets
+            )
+            rows.append(
+                {
+                    "family": agent,
+                    "rule": "P1b",
+                    "statistic": f"shift: real gap - simulator gap ({experiment}) (bps)",
+                    "value": shift["gap"],
+                    "ci_low": shift["ci_low"],
+                    "ci_high": shift["ci_high"],
+                    "p_value": shift["p_value"],
+                    "verdict": "flagged" if abs(shift["gap"]) > SHIFT_FLAG else "not flagged",
+                }
+            )
+        row = comp.loc[agent]
+        n_deg = _as_count(row["n_degenerate"])
+        l1 = float(row["L1_vs_AC"])
+        rows.append(
+            {
+                "family": agent,
+                "rule": "P2",
+                "statistic": f"median-seed L1 to {benchmark} (degenerate seeds: {n_deg})",
+                "value": l1,
+                "verdict": "pass" if n_deg == 0 and l1 < L1_BAR else "fail",
+            }
+        )
+        timing = paired_gap_stats(episodes, agent, benchmark, "timing_exo_bps", n_boot)
+        rows.append(
+            {
+                "family": agent,
+                "rule": "P5",
+                "statistic": f"timing cost minus {benchmark}'s (bps)",
+                "value": timing["gap"],
+                "ci_low": timing["ci_low"],
+                "ci_high": timing["ci_high"],
+                "p_value": timing["p_value"],
+                "verdict": _sign_verdict(
+                    timing["ci_low"],
+                    timing["ci_high"],
+                    "below 0: times real prices profitably (check placebo F3)",
+                    "covers 0",
+                    "above 0: times real prices at a cost",
+                ),
+            }
+        )
+    if risk is not None:
+        ratio = risk["sd_ratio"]
+        lo_band, hi_band = SD_RATIO_BAND
+        rows.append(
+            {
+                "family": "baselines",
+                "rule": "P3a",
+                "statistic": "sd(IS) AlmgrenChriss / TWAP",
+                "value": ratio,
+                "ci_low": risk["sd_ratio_ci_low"],
+                "ci_high": risk["sd_ratio_ci_high"],
+                "verdict": (
+                    "risk reduction holds"
+                    if lo_band <= ratio <= hi_band
+                    else "risk reduction does not hold"
+                ),
+            }
+        )
+        scale = risk["twap_sd_vs_model"]
+        if p3b_reference is None:
+            verdict = "reference value (validation)"
+        elif abs(scale / p3b_reference - 1.0) <= RISK_SCALE_TOLERANCE:
+            verdict = "risk scale stable"
+        else:
+            verdict = "risk scale not stable"
+        rows.append(
+            {
+                "family": "baselines",
+                "rule": "P3b",
+                "statistic": "sd(IS of TWAP) / the model's 99.4 bps",
+                "value": scale,
+                "ci_low": risk["twap_sd_vs_model_ci_low"],
+                "ci_high": risk["twap_sd_vs_model_ci_high"],
+                "verdict": verdict,
+            }
+        )
+        rows.append(
+            {
+                "family": "baselines",
+                "rule": "P4",
+                "statistic": "mean + lambda var of IS: AlmgrenChriss - TWAP (bps)",
+                "value": risk["mv_gap"],
+                "ci_low": risk["mv_gap_ci_low"],
+                "ci_high": risk["mv_gap_ci_high"],
+                "p_value": risk["mv_gap_p"],
+                "verdict": _sign_verdict(
+                    risk["mv_gap_ci_low"],
+                    risk["mv_gap_ci_high"],
+                    "negative (AlmgrenChriss better, as expected)",
+                    "covers 0",
+                    "positive (TWAP better)",
+                ),
+            }
+        )
+    table = pd.DataFrame(rows)
+    if table.empty:
+        return table
+    table["p_holm"] = np.nan
+    family = (table["family"] == HEADLINE) & table["rule"].isin(["P1", "P5"])
+    family |= (table["rule"] == "P4") & (HEADLINE in set(table["family"]))
+    if family.any():
+        table.loc[family, "p_holm"] = holm(table.loc[family, "p_value"].to_numpy(dtype=float))
+    return table
+
+
+def signal_value(
+    real: pd.DataFrame,
+    shuffled: pd.DataFrame,
+    metric: str = "objective_bps",
+    n_boot: int = 5_000,
+) -> pd.DataFrame:
+    """R3b: what the real signal is worth to each strategy, ``J(shuffled) - J(real)``.
+
+    Episodes are paired by strategy and episode (the same window and direction, the
+    imbalance feature the only difference).  Positive = the real signal lowers the cost.
+    Multi-seed agents get the two-way interval, baselines the day interval.
+    """
+    keys = ["strategy", "episode"]
+    merged = real[keys + ["agent", "seed", "date", metric]].merge(
+        shuffled[keys + [metric]], on=keys, suffixes=("_real", "_shuffled")
+    )
+    merged["value"] = merged[f"{metric}_shuffled"] - merged[f"{metric}_real"]
+    rows = []
+    for agent, grp in merged.groupby("agent", sort=False):
+        matrix = grp.pivot(index="strategy", columns="episode", values="value")
+        days = grp.drop_duplicates("episode").set_index("episode").loc[matrix.columns, "date"]
+        values = matrix.to_numpy(dtype=float)
+        if grp["seed"].notna().any() and values.shape[0] > 1:
+            draws = rs.two_way_bootstrap_draws(values, days.to_numpy(), n_boot=n_boot, rng=0)
+        else:
+            draws = rs.cluster_bootstrap_draws(values.mean(axis=0), days.to_numpy(), n_boot, 0)
+        lo, hi = rs.percentile_ci(draws)
+        rows.append(
+            {
+                "strategy": agent,
+                "n_seeds": int(values.shape[0]) if grp["seed"].notna().any() else "—",
+                "value": float(values.mean()),
+                "ci_low": lo,
+                "ci_high": hi,
+                "p_value": rs.bootstrap_pvalue(draws) if np.any(values != 0) else 1.0,
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 def model_twap_sd_bps(volatility: float = 0.004, horizon: int = 20) -> float:

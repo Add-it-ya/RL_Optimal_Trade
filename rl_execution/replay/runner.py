@@ -285,6 +285,11 @@ def _block_task(task: Dict[str, Any]) -> Dict[str, Any]:
         default=str,
     )
     if _WORKER.get("key") != key:
+        import sys
+
+        # A worker only runs inference: keep Stable-Baselines3 from importing tensorboard
+        # (and, where it is installed, TensorFlow behind it), ~250 MB per worker process.
+        sys.modules.setdefault("tensorboard", None)  # type: ignore[arg-type]
         try:
             import torch
 

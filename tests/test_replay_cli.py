@@ -74,7 +74,7 @@ def test_replay_scores_runs_and_baselines_and_reports(setup):
     low, high = table.loc["DoubleDQN", ["day_ci_low", "day_ci_high"]]
     assert low <= table.loc["DoubleDQN", "vs_AlmgrenChriss"] <= high
     assert len(pd.read_csv(out / "per_seed.csv")) == 2
-    assert (out / "risk.json").exists() and not (out / "per_seed_quick.csv").exists()
+    assert (out / "risk.json").exists() and not (out / "quick.csv").exists()
 
 
 def test_several_experiments_get_distinct_names_and_the_store_is_reused(setup):
@@ -100,5 +100,5 @@ def test_test_split_raw_seasonal_writes_bands_and_the_quick_table(setup):
     episodes = pd.read_parquet(out / "episodes.parquet")
     assert "AlmgrenChrissTV" in set(episodes["strategy"])
     main(["replay-report", "--results", str(out), "--quick-windows", "6"])
-    assert (out / "bands.csv").exists() and (out / "per_seed_quick.csv").exists()
+    assert (out / "bands.csv").exists() and (out / "quick.csv").exists()
     assert "By volatility band" in (out / "REPORT.md").read_text(encoding="utf-8")

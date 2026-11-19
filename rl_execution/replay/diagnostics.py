@@ -89,7 +89,9 @@ def signal_ic(
     prev = np.concatenate([np.full((moves.shape[0], 1), np.nan), moves[:, :-1]], axis=1)
     rows_days = np.repeat(frame["date"].to_numpy(), horizon - 1)
     groups = [("all", np.ones(len(frame), dtype=bool))]
-    groups += [(f"symbol={s}", (frame["symbol"] == s).to_numpy()) for s in sorted(frame["symbol"].unique())]
+    groups += [
+        (f"symbol={s}", (frame["symbol"] == s).to_numpy()) for s in sorted(frame["symbol"].unique())
+    ]
     if "t0" in frame:  # real data: also by calendar year
         years = frame["t0"].dt.year
         groups += [(f"year={y}", (years == y).to_numpy()) for y in sorted(years.unique())]
@@ -155,14 +157,13 @@ def order_size(store: EpisodeStore, split: str, share: float = 0.10) -> pd.DataF
 def simulator_reference(n_windows: int = 4_000, seed0: int = 7_000_000) -> EpisodeStore:
     """The simulator's own windows on the ground-truth market (``abm_ac_optimal``):
     Gaussian moves at exactly the training volatility, the reference for the facts."""
-    return EpisodeStore.from_simulator(
-        "abm_ac_optimal", seed0 + np.arange(n_windows), depth_noise=False
-    )
+    seeds = [seed0 + k for k in range(n_windows)]
+    return EpisodeStore.from_simulator("abm_ac_optimal", seeds, depth_noise=False)
 
 
 def facts_table(real: EpisodeStore, split: str, sim: EpisodeStore) -> pd.DataFrame:
     """Stylised facts of the real windows next to the simulator's."""
-    rows: List[Dict[str, float]] = []
+    rows: List[Dict[str, object]] = []
     for label, store, sp in (("real", real, split), ("simulator", sim, sim.splits[0])):
         rows.append({"data": label, **stylised_facts(step_moves(store, sp))})
     return pd.DataFrame(rows)

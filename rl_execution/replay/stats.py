@@ -120,6 +120,18 @@ def percentile_ci(draws: np.ndarray, alpha: float = 0.05) -> Tuple[float, float]
     return float(np.quantile(d, alpha / 2)), float(np.quantile(d, 1 - alpha / 2))
 
 
+def tost_pvalue(draws: np.ndarray, margin: float = EQUIVALENCE_MARGIN) -> float:
+    """Equivalence p-value from bootstrap draws: twice the larger tail mass beyond
+    ``+-margin`` (floored at ``2/B``).  It is below 0.05 exactly when the 95% percentile
+    interval lies inside ``[-margin, margin]`` -- the study's equivalence rule."""
+    d = np.asarray(draws, dtype=float)
+    d = d[np.isfinite(d)]
+    if d.size == 0:
+        return float("nan")
+    tail = max(float(np.mean(d <= -margin)), float(np.mean(d >= margin)))
+    return float(min(1.0, 2.0 * max(tail, 1.0 / d.size)))
+
+
 def bootstrap_pvalue(draws: np.ndarray) -> float:
     """Two-sided p-value that the estimate is zero: twice the smaller tail mass at zero."""
     d = np.asarray(draws, dtype=float)
