@@ -79,3 +79,12 @@ def test_missing_or_different_data_exits_with_status_2(reproduce, tmp_path, monk
     write_dataset(other, synthetic_bins(start="2023-11-20", days=52, sigma_minute=0.001))
     monkeypatch.setattr(reproduce, "DATA", other)
     assert reproduce.main(["--quick"]) == 2
+
+
+def test_a_result_reproduces_on_the_other_engine(reproduce, monkeypatch):
+    """The committed run used the numpy engine; the batched engine repeats it within 1e-3."""
+    monkeypatch.setattr(reproduce, "ENGINE", "batched")
+    name, ok, note = reproduce.reproduce_one("r1", jobs=1, tol_bps=1e-3, quick=False)
+    assert ok, note
+    meta = (reproduce.OUT / "r1" / "meta.json").read_text(encoding="utf-8")
+    assert '"engine": "batched"' in meta

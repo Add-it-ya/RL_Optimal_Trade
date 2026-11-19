@@ -140,21 +140,13 @@ def evaluate_block(
     base_seed = split_base_seed(split) + start
     frame = store.frame(split).iloc[start:stop]
     mid_all = store.arrays(split)["mid"][start:stop]
-    windows = start + np.arange(n_episodes) // per_window
     mirrored = (np.arange(n_episodes) % per_window).astype(bool)
     rows = np.arange(n_episodes) // per_window
     exo = mid_all[rows].copy()
     exo[mirrored] = 2.0 * exo[mirrored, :1] - exo[mirrored]
     gamma = frame["permanent_impact"].to_numpy(dtype=float)[rows]
-    window_meta = {
-        "window": windows,
-        "mirror": mirrored,
-        "symbol": frame["symbol"].to_numpy()[rows],
-        "date": frame["date"].to_numpy()[rows],
-        "sigma_ratio": frame["sigma_ref"].to_numpy(dtype=float)[rows] / TRAINING_VOLATILITY,
-    }
     horizon = int(exec_config.horizon)
-    parts, schedule_sums, counts = [], {}, {}
+    per_strategy: Dict[str, Dict[str, np.ndarray]] = {}
     for name, strategy in strategies.items():
         ec = replace(exec_config, action_type=action_types.get(name, ActionType.CONTINUOUS))
         res = evaluate(
@@ -177,8 +169,44 @@ def evaluate_block(
             )
             notional = summary["arrival_price"] * summary["total_inventory"]
             fee[i] = summary["total_commission"] * 1e4 / notional
+        result = {m: np.array([e[m] for e in res.episode_metrics], dtype=float) for m in METRICS}
+        result.update(timing_exo_bps=timing, perm_cost_bps=perm, fee_bps=fee, shares=shares)
+        per_strategy[name] = result
+    return block_result(store, split, window_range, mirror, label, exec_config, per_strategy)
+
+
+def block_result(
+    store: EpisodeStore,
+    split: str,
+    window_range: Tuple[int, int],
+    mirror: bool,
+    label: str,
+    exec_config: ExecutionConfig,
+    per_strategy: Mapping[str, Mapping[str, np.ndarray]],
+) -> Dict[str, Any]:
+    """A block's per-episode frame, schedule sums and counts, from each strategy's
+    per-episode arrays (:data:`METRICS`, the cost parts and the ``shares`` traded per step).
+
+    Both engines go through here, so their tables have the same layout to the column.
+    """
+    start, stop = window_range
+    per_window = 2 if mirror else 1
+    n_episodes = per_window * (stop - start)
+    frame = store.frame(split).iloc[start:stop]
+    rows = np.arange(n_episodes) // per_window
+    # real windows carry their volatility forecast; simulated ones their configured level
+    sigma = frame["sigma_ref"] if "sigma_ref" in frame else frame["volatility"]
+    window_meta = {
+        "window": start + rows,
+        "mirror": (np.arange(n_episodes) % per_window).astype(bool),
+        "symbol": frame["symbol"].to_numpy()[rows],
+        "date": frame["date"].to_numpy()[rows],
+        "sigma_ratio": sigma.to_numpy(dtype=float)[rows] / TRAINING_VOLATILITY,
+    }
+    parts, schedule_sums, counts = [], {}, {}
+    for name, r in per_strategy.items():
         agent, seed = _strategy_meta(name)
-        part = pd.DataFrame({m: [e[m] for e in res.episode_metrics] for m in METRICS})
+        part = pd.DataFrame({m: np.asarray(r[m], dtype=float) for m in METRICS})
         part.insert(0, "episode", np.arange(n_episodes) + per_window * start)
         part.insert(0, "seed", seed)
         part.insert(0, "agent", agent)
@@ -186,11 +214,11 @@ def evaluate_block(
         part.insert(0, "regime", label)
         for key, values in window_meta.items():
             part[key] = values
-        part["timing_exo_bps"] = timing
-        part["perm_cost_bps"] = perm
-        part["fee_bps"] = fee
+        part["timing_exo_bps"] = np.asarray(r["timing_exo_bps"], dtype=float)
+        part["perm_cost_bps"] = np.asarray(r["perm_cost_bps"], dtype=float)
+        part["fee_bps"] = np.asarray(r["fee_bps"], dtype=float)
         parts.append(part)
-        schedule_sums[name] = shares.sum(axis=0)
+        schedule_sums[name] = np.asarray(r["shares"], dtype=float).sum(axis=0)
         counts[name] = n_episodes
     return {
         "episodes": pd.concat(parts, ignore_index=True),
@@ -330,6 +358,11 @@ def build_strategies(task: Mapping[str, Any]) -> Tuple[Dict[str, Any], Dict[str,
     return strategies, action_types
 
 
+#: Replay engines: the reference numpy environment, one episode at a time (``numpy``), or
+#: every window of a batch at once on a CPU or a GPU (``batched``, :mod:`.batched`).
+ENGINES = ("numpy", "batched")
+
+
 def run_replay(
     task: Dict[str, Any],
     store: EpisodeStore,
@@ -337,22 +370,49 @@ def run_replay(
     jobs: int = 1,
     windows: Optional[int] = None,
     log=print,
+    engine: str = "numpy",
+    device: str = "cpu",
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Score ``task``'s strategies on the first ``windows`` windows of its split.
 
     ``task`` carries what a worker process needs (store path, split, baselines and their
     fitted parameters, experiments, runs folder, task config, mirror flag, label).
-    ``loaded`` passes already-built strategies for the in-process path.
+    ``loaded`` passes already-built strategies for the in-process path.  With
+    ``engine="batched"`` every window is scored in large batches on ``device`` (``jobs`` is
+    not used); the blocks, and so the tables, are the same as the numpy engine's.
     """
     import time
 
+    if engine not in ENGINES:
+        raise ValueError(f"engine must be one of {ENGINES}, got {engine!r}")
     split = task["split"]
     n = store.n(split) if windows is None else min(int(windows), store.n(split))
     blocks = window_blocks(n)
     tasks = [{**task, "window_range": list(b)} for b in blocks]
     t0 = time.time()
     results: List[Dict[str, Any]] = []
-    if jobs <= 1:
+    if engine == "batched":
+        from rl_execution.replay.batched import evaluate_batched
+
+        strategies, action_types = loaded if loaded is not None else build_strategies(task)
+
+        def progress(message: str) -> None:
+            if log:
+                log(f"{message} of {n:,} ({time.time() - t0:.0f}s)")
+
+        results = evaluate_batched(
+            strategies,
+            store,
+            split,
+            ExecutionConfig.from_dict(task["exec_config"]),
+            action_types,
+            blocks,
+            mirror=task["mirror"],
+            label=task["label"],
+            device=device,
+            log=progress,
+        )
+    elif jobs <= 1:
         strategies, action_types = loaded if loaded is not None else build_strategies(task)
         ec = ExecutionConfig.from_dict(task["exec_config"])
         for b in blocks:

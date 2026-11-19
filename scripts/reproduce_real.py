@@ -3,7 +3,12 @@
 
     python scripts/reproduce_real.py --list            # what can be checked
     python scripts/reproduce_real.py --quick           # R1: tuned VecPPO + baselines, 4,000 windows
-    python scripts/reproduce_real.py --all --jobs 6    # every committed replay, in full
+    python scripts/reproduce_real.py --all             # every committed replay, in full
+    python scripts/reproduce_real.py --quick --engine numpy   # on the reference engine instead
+
+Each result is repeated with the engine it was made with (``--engine`` overrides it): the
+batched engine on ``--device`` (default the CPU, a few minutes per experiment), or the numpy
+reference environment one episode at a time (``--jobs`` processes; hours for a full split).
 
 Every committed ``results/real/<run>/`` was written by ``rlx replay``; its ``meta.json``
 records the experiments, baselines, split, market options and window count, the hash of
@@ -43,6 +48,11 @@ DATA = ROOT / "data"
 REAL = ROOT / "results" / "real"
 OUT = REAL / "_reproduce"
 QUICK_RUN, QUICK_EXPERIMENT, QUICK_WINDOWS = "r1", "e1t_C", 4_000
+#: How to re-score: ``ENGINE`` None repeats each result's recorded engine, "numpy" re-scores
+#: a batched result on the reference implementation (an independent check); ``DEVICE`` is
+#: where the batched engine runs.
+ENGINE: Optional[str] = None
+DEVICE = "cpu"
 
 
 class DataMissing(RuntimeError):
@@ -90,6 +100,7 @@ def replay_args(
     args += ["--impact-mult", repr(float(meta["impact_mult"]))]
     args += ["--windows", str(windows if windows is not None else meta["windows"])]
     args += ["--fit-windows", str(meta.get("fit_windows", 2000))]
+    args += ["--engine", ENGINE or meta.get("engine", "numpy"), "--device", DEVICE]
     if meta.get("seasonal"):
         args.append("--seasonal")
     names = list(meta["experiments"] if experiments is None else experiments)
@@ -188,7 +199,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--jobs", type=int, default=1, help="worker processes per replay")
     parser.add_argument("--tol-bps", type=float, default=1e-3)
+    parser.add_argument(
+        "--engine",
+        default=None,
+        choices=["numpy", "batched"],
+        help="default: each result's own engine; numpy cross-checks a batched result",
+    )
+    parser.add_argument("--device", default="cpu", choices=["cpu", "cuda", "auto"])
     args = parser.parse_args(argv)
+    global ENGINE, DEVICE
+    ENGINE, DEVICE = args.engine, args.device
 
     available = committed()
     if args.list or not (args.names or args.all or args.quick):

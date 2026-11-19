@@ -167,6 +167,61 @@ nohup bash scripts/lab/run_e2_tuned.sh > /dev/null 2>&1 &
 
 It writes `results/e2_tuned/SWEEP.md` and a second archive. Bring both archives back.
 
+## 8. Real-data replay (roadmap Phase 6)
+
+The replay scores the committed policies on real market data: Binance USD-M 1-minute bars
+from the public archive, cut into 20-step windows and fed through the unchanged
+environment. What is run, how it is measured and how each result is read are fixed in
+`docs/prereg/real_data_replay.md` before the test period is scored. There is no training.
+
+It uses the **batched replay engine** (`rl_execution/replay/batched.py`): every window of a
+split at once, on a GPU or a CPU. It reproduces the numpy reference engine episode by episode
+(`tests/test_replay_batched.py`; on the full validation split of R1, 1,965,420 episodes,
+rule-based strategies agree to 6e-12 bps and the trained policies to 3.3e-5 bps). A full
+experiment takes a minute or two even on a laptop CPU, against an hour with the numpy engine
+on six processes, so the GPU is a convenience here, not a requirement.
+
+**Clone the branch into a new folder** (the test run must start from a clean tree, so don't
+reuse a clone with old local changes):
+
+```bash
+git clone -b stage-1-real-data https://github.com/Add-it-ya/RL_Optimal_Trade.git RL_Optimal_Trade_replay
+```
+```bash
+cd RL_Optimal_Trade_replay && bash scripts/lab/setup.sh
+```
+
+Setup installs a CUDA build of torch and the package (pyarrow included) into `.venv/` and
+ends with `check_gpu.py`, which must say `READY`.
+
+**Data.** The run script downloads the bars itself (`rlx fetch-data`: 600 files, about
+1 GB, from `data.binance.vision`, every file checked against its published SHA-256) and bins
+them (`rlx build-data`). If the lab network blocks the archive, copy `data/raw/` from the
+laptop into the clone first; the fetch step then only verifies the files. Keep 3 GB free.
+
+**The pre-registered test run** (once, after the pre-registration is committed; about 10
+minutes on a GPU):
+
+```bash
+source .venv/bin/activate && SPLIT=test bash scripts/lab/run_replay.sh
+```
+
+It refuses to start if the working tree has changes, so every result records a clean commit.
+In order it: fetches and bins the data; runs `scripts/lab/check_replay.py`, which scores the
+baselines and one seed of every policy family on 300 real windows with both engines and
+stops unless they agree (`READY`); runs the experiments R1, R1-raw, R2, R3b and R4 with
+their reports; writes the data diagnostics (R3a); and packs
+`lab_results_<host>_<date>_replay_test.tar.gz` with the tables, reports, logs and the data
+manifest. `INCLUDE_EPISODES=1` also packs the per-episode files (about 1 GB).
+
+**The validation dry run** (`SPLIT=validation`) runs the same experiments on the development
+split, plus the path-shuffling placebo and a repeat run that must give identical files. It
+was run on the laptop before the pre-registration was written; repeat it in the lab only as
+a check of the GPU path.
+
+Bring the archive back as in step 6 and unpack it in the repository root. **Don't commit or
+push from the lab machine.**
+
 ## Troubleshooting
 
 - `CUDA available: False`: the torch build doesn't match the driver; see step 2.

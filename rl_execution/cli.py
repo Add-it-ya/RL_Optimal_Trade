@@ -1091,19 +1091,30 @@ def cmd_replay(args) -> None:
     baselines = replay_baselines(seasonal=args.seasonal)
     if args.baselines is not None:
         baselines = {k: v for k, v in baselines.items() if k in set(args.baselines)}
+    device = "cpu"
+    if args.engine == "batched":
+        from rl_execution.replay.batched import fit_signal_rule_batched, resolve_device
+
+        device = str(resolve_device(args.device))
     params: Dict[str, dict] = {}
     fit_scores: Dict[float, float] = {}
     rule = baselines.get("SignalRule")
     if isinstance(rule, SignalRule):
-        fit_scores = fit_signal_rule(rule, store, ec, n_windows=args.fit_windows)
+        if args.engine == "batched":
+            fit_scores = fit_signal_rule_batched(rule, store, ec, args.fit_windows, device)
+        else:
+            fit_scores = fit_signal_rule(rule, store, ec, n_windows=args.fit_windows)
         params["SignalRule"] = {"beta": rule.beta}
     n_windows = (
         store.n(args.split) if args.windows is None else min(args.windows, store.n(args.split))
     )
+    how = f"batched on {device}" if args.engine == "batched" else "numpy engine"
+    if args.engine == "numpy" and args.jobs > 1:
+        how += f", {args.jobs} processes"
     print(
         f"Replaying {len(baselines)} baselines + {len(runs)} runs on {n_windows:,} {args.split} "
         f"windows x 2 directions ({args.mode}, {args.liquidity} book, imbalance {args.imbalance}"
-        f"{', seasonal' if args.seasonal else ''}{f', {args.jobs} processes' if args.jobs > 1 else ''}) ..."
+        f"{', seasonal' if args.seasonal else ''}; {how}) ..."
     )
     task = {
         "store_path": str(store_path),
@@ -1118,7 +1129,13 @@ def cmd_replay(args) -> None:
     }
     t0 = time.time()
     episodes, schedules = run_replay(
-        task, store, loaded=({**baselines, **runs}, action_types), jobs=args.jobs, windows=n_windows
+        task,
+        store,
+        loaded=({**baselines, **runs}, action_types),
+        jobs=args.jobs,
+        windows=n_windows,
+        engine=args.engine,
+        device=device,
     )
     out = ensure_dir(Path(args.out))
     episodes.to_parquet(out / "episodes.parquet", index=False)
@@ -1142,6 +1159,8 @@ def cmd_replay(args) -> None:
             "experiments": experiments,
             "baselines": list(baselines),
             "fit_windows": int(args.fit_windows),
+            "engine": args.engine,
+            "device": device,
             "store_fingerprint": store.fingerprint(),
             "store": store.build_args,
             "bins_sha256": manifest["bins_sha256"],
@@ -1402,7 +1421,15 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--baselines", nargs="*", default=None, help="default: all of them")
     rp.add_argument("--windows", type=int, default=None, help="score only the first N windows")
     rp.add_argument("--fit-windows", type=int, default=2000, help="validation windows for beta")
-    rp.add_argument("--jobs", type=int, default=1)
+    rp.add_argument(
+        "--engine",
+        default="numpy",
+        choices=["numpy", "batched"],
+        help="numpy: the reference env, one episode at a time (--jobs processes); batched: "
+        "every window at once on --device, checked against numpy episode by episode",
+    )
+    rp.add_argument("--device", default="cpu", choices=["cpu", "cuda", "auto"])
+    rp.add_argument("--jobs", type=int, default=1, help="numpy engine: worker processes")
     rp.add_argument("--label", default="real", help="the `regime` label of the episodes")
     rp.add_argument("--out", required=True)
     rp.set_defaults(func=cmd_replay)
