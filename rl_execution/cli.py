@@ -1,5 +1,6 @@
 """Command-line interface: ``rlx train``, ``rlx evaluate``, ``rlx report`` and ``rlx sweep``,
-and for real market data ``rlx fetch-data`` and ``rlx build-data``.
+and for real market data ``rlx fetch-data``, ``rlx build-data``, ``rlx replay`` and
+``rlx replay-report``.
 
 Examples
 --------
@@ -8,6 +9,8 @@ Examples
     rlx report --experiment e1
     rlx sweep --experiments e2_ic000 e2_ic025 e2_ic050 e2_ic100 e2_ic200 --out results/e2
     rlx fetch-data && rlx build-data
+    rlx replay --experiment e1t_C --split validation --jobs 6 --out results/real/r1_val
+    rlx replay-report --results results/real/r1_val
 
 ``train``
     Trains one agent per seed into ``runs/<experiment>/<Agent>/seed_<k>/``.  A seed whose
@@ -30,6 +33,12 @@ Examples
     Download Binance USD-M 1-minute bars from the public archive into ``data/raw/``
     (resumable, checksum-verified), and bin them into ``data/processed/`` with a manifest of
     every input file and a data-quality report.
+``replay`` / ``replay-report``
+    Score runs and the baselines on real market windows: the real path is the exogenous
+    market, the simulator's impact model prices our own trades, and every window is scored
+    as a sell and as its mirror image (a buy).  Writes ``results/real/<run>/``; the report
+    adds intervals that resample calendar days (and training seeds) and splits each cost into
+    what the real path did to the schedule and what the impact model charged.
 """
 
 from __future__ import annotations
@@ -905,6 +914,231 @@ def cmd_build_data(args) -> None:
     print(f"Wrote {len(table):,} bins, manifest.json and QUALITY.md")
 
 
+def _store_options(args) -> dict:
+    return {
+        "mode": args.mode,
+        "liquidity": args.liquidity,
+        "seasonal": bool(args.seasonal),
+        "impact_mult": float(args.impact_mult),
+        "imbalance": args.imbalance,
+        "sigma": args.sigma,
+        "path": args.path,
+    }
+
+
+def replay_store(args):
+    """The episode store a replay asks for: built from the binned data, cached on disk.
+
+    A cached store is reused only if it was built from the same bins with the same options.
+    Returns ``(store, path, manifest)``.
+    """
+    from rl_execution.replay.bins import load_bins
+    from rl_execution.replay.episodes import EpisodeStore
+
+    processed = Path(args.data_dir) / "processed" / args.dataset
+    manifest = load_json(processed / "manifest.json")
+    options = _store_options(args)
+    name = "_".join(
+        [
+            args.dataset,
+            options["mode"],
+            options["liquidity"],
+            "seasonal" if options["seasonal"] else "flat",
+            f"sigma-{options['sigma']}",
+            f"imb-{options['imbalance']}",
+            f"path-{options['path']}",
+            f"x{options['impact_mult']:g}",
+        ]
+    )
+    path = Path(args.data_dir) / "stores" / name
+    if path.with_suffix(".npz").exists() and path.with_suffix(".parquet").exists():
+        store = EpisodeStore.load(path)
+        args_ok = all(store.build_args.get(k) == v for k, v in options.items())
+        if args_ok and store.build_args.get("bins_sha256") == manifest["bins_sha256"]:
+            return store, path, manifest
+    store = EpisodeStore.build(load_bins(processed), **options)
+    if store.build_args["bins_sha256"] != manifest["bins_sha256"]:
+        raise ValueError("the binned data does not match its manifest; rerun rlx build-data")
+    store.save(path)
+    return store, path, manifest
+
+
+def cmd_replay(args) -> None:
+    from rl_execution.baselines import SignalRule
+    from rl_execution.replay.runner import (
+        fit_signal_rule,
+        load_experiments,
+        replay_baselines,
+        replay_exec_config,
+        run_replay,
+    )
+    from rl_execution.utils.provenance import git_is_dirty, git_sha
+
+    store, store_path, manifest = replay_store(args)
+    experiments = list(args.experiment or [])
+    if experiments:
+        runs, action_types, runs_meta, trained_ec = load_experiments(experiments, args.runs_dir)
+    else:
+        runs, action_types, runs_meta, trained_ec = {}, {}, [], None
+    ec = replay_exec_config(trained_ec)
+    if int(ec.horizon) != int(store.build_args["spec"]["horizon"]):
+        raise ValueError(
+            f"policies act over {ec.horizon} steps, the windows have a different count"
+        )
+    baselines = replay_baselines(seasonal=args.seasonal)
+    if args.baselines is not None:
+        baselines = {k: v for k, v in baselines.items() if k in set(args.baselines)}
+    params: Dict[str, dict] = {}
+    fit_scores: Dict[float, float] = {}
+    rule = baselines.get("SignalRule")
+    if isinstance(rule, SignalRule):
+        fit_scores = fit_signal_rule(rule, store, ec, n_windows=args.fit_windows)
+        params["SignalRule"] = {"beta": rule.beta}
+    n_windows = (
+        store.n(args.split) if args.windows is None else min(args.windows, store.n(args.split))
+    )
+    print(
+        f"Replaying {len(baselines)} baselines + {len(runs)} runs on {n_windows:,} {args.split} "
+        f"windows x 2 directions ({args.mode}, {args.liquidity} book, imbalance {args.imbalance}"
+        f"{', seasonal' if args.seasonal else ''}{f', {args.jobs} processes' if args.jobs > 1 else ''}) ..."
+    )
+    task = {
+        "store_path": str(store_path),
+        "split": args.split,
+        "baselines": list(baselines),
+        "baseline_params": params,
+        "experiments": experiments,
+        "runs_dir": str(args.runs_dir),
+        "exec_config": ec.to_dict(),
+        "mirror": True,
+        "label": args.label,
+    }
+    t0 = time.time()
+    episodes, schedules = run_replay(
+        task, store, loaded=({**baselines, **runs}, action_types), jobs=args.jobs, windows=n_windows
+    )
+    out = ensure_dir(Path(args.out))
+    episodes.to_parquet(out / "episodes.parquet", index=False)
+    schedules.to_csv(out / "schedules.csv", index=False)
+    summary = (
+        episodes.groupby(["regime", "strategy"], sort=False)[
+            ["objective_bps", "implementation_shortfall_bps", "risk_penalty_bps", "timing_exo_bps"]
+        ]
+        .mean()
+        .reset_index()
+    )
+    summary.to_csv(out / "summary.csv", index=False)
+    save_json(
+        {
+            "kind": "replay",
+            "dataset": args.dataset,
+            "split": args.split,
+            "label": args.label,
+            **_store_options(args),
+            "windows": n_windows,
+            "experiments": experiments,
+            "store_fingerprint": store.fingerprint(),
+            "store": store.build_args,
+            "bins_sha256": manifest["bins_sha256"],
+            "raw_sha256": manifest["raw_sha256"],
+            "exec_config": ec.to_dict(),
+            "params": params,
+            "signal_rule_fit": {str(k): v for k, v in fit_scores.items()},
+            "runs": runs_meta,
+            "code": {"git_sha": git_sha(), "git_dirty": git_is_dirty()},
+            "seconds": round(time.time() - t0, 1),
+        },
+        out / "meta.json",
+    )
+    print(f"Wrote {out / 'episodes.parquet'}, schedules.csv, summary.csv and meta.json")
+    print(f"Next: rlx replay-report --results {out}")
+
+
+def cmd_replay_report(args) -> None:
+    from rl_execution.replay import report as rr
+
+    res_dir = Path(args.results)
+    meta = load_json(res_dir / "meta.json")
+    episodes = pd.read_parquet(res_dir / "episodes.parquet")
+    schedules = pd.read_csv(res_dir / "schedules.csv")
+    table = rr.replay_comparison(episodes, schedules, benchmark=args.benchmark, metric=args.metric)
+    table.to_csv(res_dir / "comparison.csv", index=False)
+    seeds = rr.per_seed_gaps(episodes, args.benchmark, args.metric)
+    seeds.to_csv(res_dir / "per_seed.csv", index=False)
+    if meta.get("split") == "test":  # the sub-table scripts/reproduce_real.py --quick checks
+        quick = episodes[episodes["window"] < args.quick_windows]
+        rr.per_seed_gaps(quick, args.benchmark, args.metric).to_csv(
+            res_dir / "per_seed_quick.csv", index=False
+        )
+    parts = [f"# Replay: `{res_dir.name}`", ""] + rr.summary_lines(meta) + [""]
+    cols = ["strategy", "n_seeds", "n_degenerate", "J_bps", "IS_bps", "IS_std", "IS_cvar95"]
+    cols += ["eff_steps", "L1_vs_AC", f"vs_{args.benchmark}", "ci_low", "ci_high"]
+    cols += ["day_ci_low", "day_ci_high", "p_holm"]
+    precise = {c: 2 for c in ("J_bps", f"vs_{args.benchmark}", "ci_low", "ci_high")}
+    precise.update({"day_ci_low": 2, "day_ci_high": 2, "L1_vs_AC": 3})
+    parts += [
+        f"`vs_{args.benchmark}` is the mean paired gap in `{args.metric}` (negative = cheaper). "
+        "`ci_low`/`ci_high` is the across-seed 95% interval used for the simulator results "
+        "(episode-level for baselines); `day_ci_low`/`day_ci_high` resamples calendar days "
+        "and, for trained agents, training seeds too -- the interval to read on real data. "
+        "`p_holm` is Holm-adjusted over the table.",
+        "",
+        rr.markdown_table(table[cols].sort_values("J_bps"), decimals=precise),
+        "",
+        "## Where the cost comes from",
+        "",
+        "Mean per episode, bps: `timing_exo` is what the real path did to the schedule (no "
+        "impact assumption); `perm_cost` and `market_impact` are the impact model's charges; "
+        "`fee` the commission. They add up to the implementation shortfall.",
+        "",
+    ]
+    tcols = ["strategy", "IS_bps", "timing_exo_bps", "perm_cost_bps", "market_impact_bps"]
+    tcols += ["fee_bps", f"timing_vs_{args.benchmark}", "timing_ci_low", "timing_ci_high"]
+    parts += [
+        rr.markdown_table(
+            table[tcols].sort_values("IS_bps"),
+            decimals={c: 2 for c in tcols if c != "strategy"},
+        ),
+        "",
+    ]
+    names = set(episodes["strategy"])
+    if {"TWAP", "AlmgrenChriss"} <= names and meta.get("mode") == "normalised":
+        risk = rr.risk_statistics(
+            episodes,
+            risk_aversion=float(meta["exec_config"]["reward"]["risk_aversion"]),
+            model_sd_twap=rr.model_twap_sd_bps(),
+        )
+        save_json(risk, res_dir / "risk.json")
+        parts += [
+            "## Realised risk",
+            "",
+            f"- sd of IS: Almgren-Chriss {risk['sd_ac']:.1f}, TWAP {risk['sd_twap']:.1f} bps; "
+            f"ratio {risk['sd_ratio']:.3f} [{risk['sd_ratio_ci_low']:.3f}, "
+            f"{risk['sd_ratio_ci_high']:.3f}] (simulator 0.73).",
+            f"- TWAP's sd over the model's {rr.model_twap_sd_bps():.1f} bps: "
+            f"{risk['twap_sd_vs_model']:.3f} [{risk['twap_sd_vs_model_ci_low']:.3f}, "
+            f"{risk['twap_sd_vs_model_ci_high']:.3f}].",
+            f"- Mean-variance objective of Almgren-Chriss minus TWAP's: {risk['mv_gap']:.2f} "
+            f"[{risk['mv_gap_ci_low']:.2f}, {risk['mv_gap_ci_high']:.2f}] bps.",
+            "",
+        ]
+    if meta.get("mode") == "raw" or meta.get("seasonal"):
+        bench = [b for b in ("AlmgrenChrissTV", args.benchmark, "TWAP") if b in names]
+        bands = rr.band_comparison(episodes, benchmarks=list(dict.fromkeys(bench)))
+        bands.to_csv(res_dir / "bands.csv", index=False)
+        parts += [
+            "## By volatility band (forecast / training volatility)",
+            "",
+            rr.markdown_table(bands, decimals={"gap": 2, "ci_low": 2, "ci_high": 2}),
+            "",
+        ]
+    beta = meta.get("params", {}).get("SignalRule", {}).get("beta")
+    if beta is not None:
+        parts += [f"SignalRule coefficient fitted on validation windows: beta = {beta}.", ""]
+    (res_dir / "REPORT.md").write_text("\n".join(parts), encoding="utf-8")
+    print(f"Wrote {res_dir / 'REPORT.md'}, comparison.csv and per_seed.csv")
+
+
 # --------------------------------------------------------------------------- entry point
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rlx", description=__doc__.split("\n\n")[0])
@@ -1003,6 +1237,43 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--raw-dir", default=str(DATA_DIR / "raw"))
     b.add_argument("--processed-dir", default=str(DATA_DIR / "processed" / "binance_um"))
     b.set_defaults(func=cmd_build_data)
+
+    rp = sub.add_parser("replay", help="score runs + baselines on real market windows")
+    rp.add_argument("--experiment", nargs="*", default=None, help="one or more experiments")
+    rp.add_argument("--runs-dir", default=str(RUNS_DIR))
+    rp.add_argument("--dataset", default="binance_um")
+    rp.add_argument("--data-dir", default=str(DATA_DIR))
+    rp.add_argument("--split", default="validation", choices=["validation", "test"])
+    rp.add_argument("--mode", default="normalised", choices=["normalised", "raw"])
+    rp.add_argument("--liquidity", default="deep", choices=["deep", "default"])
+    rp.add_argument("--seasonal", action="store_true", help="intraday volatility pattern")
+    rp.add_argument("--imbalance", default="flow", choices=["flow", "zero", "shuffled"])
+    rp.add_argument("--path", default="real", choices=["real", "shuffled"], help="placebo F3a")
+    rp.add_argument(
+        "--sigma",
+        default="ewma_1d",
+        choices=["flat", "ewma_1d", "ewma_2d", "ewma_4d"],
+        help="volatility forecast (default: the best by QLIKE on the validation split)",
+    )
+    rp.add_argument("--impact-mult", type=float, default=1.0)
+    rp.add_argument("--baselines", nargs="*", default=None, help="default: all of them")
+    rp.add_argument("--windows", type=int, default=None, help="score only the first N windows")
+    rp.add_argument("--fit-windows", type=int, default=2000, help="validation windows for beta")
+    rp.add_argument("--jobs", type=int, default=1)
+    rp.add_argument("--label", default="real", help="the `regime` label of the episodes")
+    rp.add_argument("--out", required=True)
+    rp.set_defaults(func=cmd_replay)
+
+    rr = sub.add_parser("replay-report", help="tables and REPORT.md for a replay run")
+    rr.add_argument("--results", required=True)
+    rr.add_argument("--benchmark", default="AlmgrenChriss")
+    rr.add_argument(
+        "--metric",
+        default="objective_bps",
+        choices=["objective_bps", "implementation_shortfall_bps"],
+    )
+    rr.add_argument("--quick-windows", type=int, default=4000)
+    rr.set_defaults(func=cmd_replay_report)
 
     return parser
 
