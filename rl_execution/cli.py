@@ -1,6 +1,6 @@
 """Command-line interface: ``rlx train``, ``rlx evaluate``, ``rlx report`` and ``rlx sweep``,
-and for real market data ``rlx fetch-data``, ``rlx build-data``, ``rlx replay`` and
-``rlx replay-report``.
+and for real market data ``rlx fetch-data``, ``rlx build-data``, ``rlx replay``,
+``rlx replay-report`` and ``rlx data-report``.
 
 Examples
 --------
@@ -11,6 +11,7 @@ Examples
     rlx fetch-data && rlx build-data
     rlx replay --experiment e1t_C --split validation --jobs 6 --out results/real/r1_val
     rlx replay-report --results results/real/r1_val
+    rlx data-report --split validation --out results/real/diagnostics_validation
 
 ``train``
     Trains one agent per seed into ``runs/<experiment>/<Agent>/seed_<k>/``.  A seed whose
@@ -39,6 +40,9 @@ Examples
     as a sell and as its mirror image (a buy).  Writes ``results/real/<run>/``; the report
     adds intervals that resample calendar days (and training seeds) and splits each cost into
     what the real path did to the schedule and what the impact model charged.
+``data-report``
+    How the real windows differ from the simulator's (tails, clustering, the variance ratio),
+    whether its order-flow signal exists in the data, and what the simulated order is in money.
 """
 
 from __future__ import annotations
@@ -914,6 +918,105 @@ def cmd_build_data(args) -> None:
     print(f"Wrote {len(table):,} bins, manifest.json and QUALITY.md")
 
 
+def cmd_data_report(args) -> None:
+    """Diagnostics of the real windows against the simulator's (S1.8 of the replay study)."""
+    from rl_execution.replay import diagnostics as dg
+    from rl_execution.replay import forecasts as fc
+    from rl_execution.replay import report as rr
+    from rl_execution.replay.bins import Splits, load_bins
+    from rl_execution.replay.impact import almgren2005_participation, replay_base_config
+
+    store, _, manifest = replay_store(args)
+    out = ensure_dir(Path(args.out))
+    bins = load_bins(Path(args.data_dir) / "processed" / args.dataset)
+    in_split = Splits().of(bins["ts"]) == args.split
+    facts = dg.facts_table(store, args.split, dg.simulator_reference())
+    facts.to_csv(out / "stylised_facts.csv", index=False)
+    ic = dg.signal_ic(store, args.split)
+    ic.to_csv(out / "signal_ic.csv", index=False)
+    profile = dg.intraday_profile(bins, in_split)
+    profile.to_csv(out / "intraday_profile.csv", index=False)
+    size = dg.order_size(store, args.split)
+    size.to_csv(out / "order_size.csv", index=False)
+    qlike = fc.qlike_comparison(bins, fc.volatility_candidates(bins), mask=in_split)
+    qlike.to_csv(out / "forecasts.csv", index=False)
+    participation = {
+        liquidity: almgren2005_participation(replay_base_config(liquidity), ExecutionConfig())
+        for liquidity in ("deep", "default")
+    }
+    save_json(
+        {
+            "dataset": args.dataset,
+            "split": args.split,
+            "sigma": args.sigma,
+            "windows": store.n(args.split),
+            "store_fingerprint": store.fingerprint(),
+            "bins_sha256": manifest["bins_sha256"],
+            "participation": participation,
+        },
+        out / "meta.json",
+    )
+    sessions = profile.assign(session=profile["bin_of_day"] // 24)
+    by_session = sessions.groupby("session")["relative_variance"].mean()
+    p = participation["default"]
+    parts = [
+        f"# Data diagnostics: {args.dataset}, {args.split} split",
+        "",
+        f"- {store.n(args.split):,} windows; volatility forecast `{args.sigma}`; store "
+        f"`{store.fingerprint()[:16]}`.",
+        "- Moves are each window's holding-step moves in units of the forecast volatility "
+        "(normalised to 0.004 of the price), so a perfectly forecast Gaussian path has "
+        "excess kurtosis 0, no autocorrelation, variance ratio 1 and realised/forecast 1.",
+        "",
+        "## Real windows vs the simulator's",
+        "",
+        rr.markdown_table(facts, decimals={c: 3 for c in facts.columns if c != "data"}),
+        "",
+        "## The order-flow signal (R3a)",
+        "",
+        "Pearson correlation of the imbalance feature at each decision time with the next "
+        "step's move (the IC), with a 95% interval that resamples days. The simulator's "
+        "default IC is 0.075 and the E2 sweep spans 0.025-0.20; its feature's persistence is "
+        "0.85. `prev_move_ic` (context only, no policy sees it) is the same for the previous "
+        "step's move.",
+        "",
+        rr.markdown_table(
+            ic,
+            decimals={
+                c: 4
+                for c in ic.columns
+                if c.startswith(("ic", "prev")) or c in ("persistence", "feature_sd")
+            },
+        ),
+        "",
+        "## Volatility by time of day",
+        "",
+        "Mean squared 20-minute return relative to the day's mean, averaged over each "
+        "window's eight hours: 00:00-08:00 UTC "
+        f"{by_session.get(0, float('nan')):.2f}, 08:00-16:00 {by_session.get(1, float('nan')):.2f}, "
+        f"16:00-24:00 {by_session.get(2, float('nan')):.2f}.",
+        "",
+        "## Volatility forecasts (QLIKE, lower is better)",
+        "",
+        rr.markdown_table(qlike, decimals={c: 4 for c in qlike.columns if c != "forecast"}),
+        "",
+        "## How big the simulated order is",
+        "",
+        f"By Almgren et al. (2005), a TWAP slice's temporary impact "
+        f"({p['temp_bps_twap_slice']:.1f} bps at {p['sigma_horizon_bps']:.0f} bps of horizon "
+        f"volatility) implies a participation of {100 * p['participation_temp']:.0f}% of "
+        f"volume, and the total permanent impact ({p['perm_bps_total']:.0f} bps) "
+        f"{100 * p['participation_perm_turnover_0.005']:.1f}-"
+        f"{100 * p['participation_perm_turnover_0.01']:.1f}% (turnover 0.5-1% a day): roughly "
+        "a tenth of the market's volume over the window. In money, per symbol:",
+        "",
+        rr.markdown_table(size, decimals={c: 0 for c in size.columns if c != "symbol"}),
+        "",
+    ]
+    (out / "DIAGNOSTICS.md").write_text("\n".join(parts), encoding="utf-8")
+    print(f"Wrote {out / 'DIAGNOSTICS.md'} and its tables")
+
+
 def _store_options(args) -> dict:
     return {
         "mode": args.mode,
@@ -1275,6 +1378,21 @@ def build_parser() -> argparse.ArgumentParser:
     rr.add_argument("--quick-windows", type=int, default=4000)
     rr.set_defaults(func=cmd_replay_report)
 
+    dr = sub.add_parser("data-report", help="real windows vs the simulator's; the signal's IC")
+    dr.add_argument("--dataset", default="binance_um")
+    dr.add_argument("--data-dir", default=str(DATA_DIR))
+    dr.add_argument("--split", default="validation", choices=["validation", "test"])
+    dr.add_argument("--sigma", default="ewma_1d", choices=["flat", "ewma_1d", "ewma_2d", "ewma_4d"])
+    dr.add_argument("--out", required=True)
+    dr.set_defaults(
+        func=cmd_data_report,
+        mode="normalised",
+        liquidity="deep",
+        seasonal=False,
+        impact_mult=1.0,
+        imbalance="flow",
+        path="real",
+    )
     return parser
 
 
