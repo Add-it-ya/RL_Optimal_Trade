@@ -1,6 +1,6 @@
 """Classical (non-learning) execution strategies and the null-hypothesis policies."""
 
-from rl_execution.baselines.almgren_chriss import AlmgrenChriss
+from rl_execution.baselines.almgren_chriss import AlmgrenChriss, AlmgrenChrissTV
 from rl_execution.baselines.base import BaseStrategy
 from rl_execution.baselines.nulls import DumpAtStart, SignalRule, WaitThenDump
 from rl_execution.baselines.twap import TWAP
@@ -15,6 +15,8 @@ def make_baseline(name: str, **kwargs) -> BaseStrategy:
         "almgren_chriss": AlmgrenChriss,
         "almgrenchriss": AlmgrenChriss,
         "ac": AlmgrenChriss,
+        "almgrenchrisstv": AlmgrenChrissTV,
+        "actv": AlmgrenChrissTV,
         "dumpatstart": DumpAtStart,
         "waitthendump": WaitThenDump,
         "signalrule": SignalRule,
@@ -33,6 +35,7 @@ __all__ = [
     "TWAP",
     "VWAP",
     "AlmgrenChriss",
+    "AlmgrenChrissTV",
     "DumpAtStart",
     "WaitThenDump",
     "SignalRule",

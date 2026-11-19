@@ -165,3 +165,77 @@ def test_reward_config_round_trip_ignores_retired_fields():
     """Old configs carried temp_impact_penalty / unexecuted_penalty; they are ignored."""
     rc = RewardConfig.from_dict({"risk_aversion": 2e-3, "temp_impact_penalty": 1.0})
     assert rc.risk_aversion == 2e-3
+
+
+# --------------------------------------------------------------------------- time-varying AC
+from rl_execution.baselines import AlmgrenChrissTV  # noqa: E402
+from rl_execution.baselines.almgren_chriss import (  # noqa: E402
+    optimal_holdings,
+    time_varying_holdings,
+)
+
+
+@pytest.mark.parametrize("regime", ["abm_ac_optimal", "low_vol", "deep", "normal_liquidity"])
+def test_almgren_chriss_tv_is_almgren_chriss_at_constant_volatility(regime):
+    market, ec = get_regime(regime), ExecutionConfig()
+    lam = ac_risk_aversion(market, ec)
+    closed, kappa = optimal_holdings(market, 20, 10_000.0, lam)
+    solved = time_varying_holdings(market, 20, 10_000.0, lam, np.full(19, market.volatility))
+    assert kappa > 0
+    assert np.max(np.abs(solved - closed)) <= 1e-10 * 10_000.0
+    env = ExecutionEnv(market, ec)
+    for seed in range(3):
+        _, h1, _, _ = run_episode(env, AlmgrenChriss(), seed=seed)
+        _, h2, _, _ = run_episode(env, AlmgrenChrissTV(), seed=seed)
+        assert np.max(np.abs(h1["shares"].to_numpy() - h2["shares"].to_numpy())) <= 1e-6
+
+
+def test_almgren_chriss_tv_falls_back_to_twap_like_the_closed_form():
+    market = get_regime("abm_ac_optimal")
+    twap = 10_000.0 * (1 - np.arange(21) / 20)
+    np.testing.assert_array_equal(time_varying_holdings(market, 20, 1e4, 0.0, np.ones(19)), twap)
+    no_temp = MarketConfig(temporary_impact=0.0)
+    np.testing.assert_array_equal(time_varying_holdings(no_temp, 20, 1e4, 1e-3, np.ones(19)), twap)
+
+
+def _stormy(profile_steps=(8, 14), factor=3.0):
+    sigma = np.full(21, 0.004)
+    sigma[profile_steps[0] : profile_steps[1]] *= factor
+    return sigma
+
+
+def test_almgren_chriss_tv_sells_ahead_of_a_volatile_stretch():
+    market = get_regime("abm_ac_optimal")
+    lam = ac_risk_aversion(market, ExecutionConfig())
+    calm = time_varying_holdings(market, 20, 1e4, lam, np.full(19, 0.004))
+    stormy = time_varying_holdings(market, 20, 1e4, lam, _stormy()[:19])
+    assert stormy[0] == 1e4 and stormy[-1] == 0.0
+    assert np.all(np.diff(stormy) <= 1e-9)  # still a steady sell-down
+    assert stormy[9] < calm[9]  # x_9 is what is carried through step 8, the first stormy one
+    assert (calm[1] - calm[9]) < (stormy[1] - stormy[9])  # more sold before the storm
+
+
+def test_almgren_chriss_tv_beats_almgren_chriss_when_the_volatility_profile_is_known():
+    """A deterministic volatility profile, injected through a replay store."""
+    from rl_execution.replay import EpisodeStore, ReplayExecutionEnv
+
+    sim = EpisodeStore.from_simulator(
+        "abm_ac_optimal", 7_000_000 + np.arange(150), depth_noise=False
+    )
+    arrays = {k: np.array(v) for k, v in sim.arrays("test").items()}
+    profile = _stormy(factor=2.5)
+    moves = np.diff(arrays["mid"], axis=1) * (profile / 0.004)  # each step at its own volatility
+    arrays["mid"] = np.concatenate(
+        [arrays["mid"][:, :1], arrays["mid"][:, :1] + np.cumsum(moves, axis=1)], axis=1
+    )
+    arrays["sigma"] = np.tile(profile, (arrays["mid"].shape[0], 1))
+    store = EpisodeStore(sim.base_config, {"test": (sim.frame("test"), arrays)})
+    j = {}
+    for strategy in (AlmgrenChriss(), AlmgrenChrissTV()):
+        res = evaluate(lambda: ReplayExecutionEnv(store), strategy, 300, 2_000_000, antithetic=True)
+        j[strategy.name] = np.array([m["objective_bps"] for m in res.episode_metrics])
+    gap = j["AlmgrenChrissTV"] - j["AlmgrenChriss"]
+    assert gap.mean() < -1.0
+    lo, hi = paired_bootstrap_ci(j["AlmgrenChrissTV"], j["AlmgrenChriss"], block=2, rng=0)
+    assert hi < 0
+    assert isinstance(make_baseline("actv"), AlmgrenChrissTV)
