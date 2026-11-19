@@ -50,7 +50,7 @@ import numpy as np
 from gymnasium import spaces
 
 from rl_execution.config import ActionType, ExecutionConfig, MarketConfig, Side
-from rl_execution.envs.brownian import make_streams
+from rl_execution.envs.brownian import NoiseStreams, make_streams
 from rl_execution.envs.market import MarketSimulator
 
 #: TWAP multipliers available to discrete-action agents.
@@ -159,6 +159,10 @@ class ExecutionEnv(gym.Env):
         return np.clip(obs, self.observation_space.low, self.observation_space.high)
 
     # ------------------------------------------------------------------ gym API
+    def _make_market(self, rng: np.random.Generator, streams: NoiseStreams) -> MarketSimulator:
+        """Build the market for the episode being reset (the replay env overrides this)."""
+        return MarketSimulator(self.market_config, rng=rng, streams=streams)
+
     def reset(
         self, *, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
     ) -> Tuple[np.ndarray, Dict[str, Any]]:
@@ -171,7 +175,7 @@ class ExecutionEnv(gym.Env):
         # used by ``evaluate(antithetic=True)``.
         antithetic = bool((options or {}).get("antithetic", False))
         streams = make_streams(rng, antithetic=antithetic, method=self.market_config.normal_method)
-        self.market = MarketSimulator(self.market_config, rng=rng, streams=streams)
+        self.market = self._make_market(rng, streams)
         self.market.reset(horizon=self.horizon)
 
         self.t = 0

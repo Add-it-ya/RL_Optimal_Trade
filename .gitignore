@@ -70,6 +70,10 @@ results/lab_logs/*
 # lab output bundles (scripts/lab/pack_results.*)
 lab_results_*
 
+# Market data for the real-data replay (`rlx fetch-data` / `rlx build-data` regenerate it;
+# the raw files are public but are not ours to redistribute)
+/data/
+
 # Keep directory placeholders
 !**/.gitkeep
 

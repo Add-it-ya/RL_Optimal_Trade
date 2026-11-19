@@ -12,6 +12,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RUNS_DIR = PROJECT_ROOT / "runs"
 #: Evaluation outputs and reports: ``results/<experiment>/``.
 RESULTS_DIR = PROJECT_ROOT / "results"
+#: Market data for the real-data replay (never committed): ``raw/``, ``processed/``, ``stores/``.
+DATA_DIR = PROJECT_ROOT / "data"
 
 
 def portable_path(path: os.PathLike | str) -> str:

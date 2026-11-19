@@ -1,4 +1,5 @@
-"""Command-line interface: ``rlx train``, ``rlx evaluate``, ``rlx report`` and ``rlx sweep``.
+"""Command-line interface: ``rlx train``, ``rlx evaluate``, ``rlx report`` and ``rlx sweep``,
+and for real market data ``rlx fetch-data`` and ``rlx build-data``.
 
 Examples
 --------
@@ -6,6 +7,7 @@ Examples
     rlx evaluate --experiment e1 --episodes 2000 --antithetic
     rlx report --experiment e1
     rlx sweep --experiments e2_ic000 e2_ic025 e2_ic050 e2_ic100 e2_ic200 --out results/e2
+    rlx fetch-data && rlx build-data
 
 ``train``
     Trains one agent per seed into ``runs/<experiment>/<Agent>/seed_<k>/``.  A seed whose
@@ -24,6 +26,10 @@ Examples
     Combines evaluated experiments of the signal sweep (E2, one per signal strength) into
     ``SWEEP.md``: each strategy's improvement over Almgren-Chriss and over ``SignalRule``
     against the signal's IC, with CIs and one Holm adjustment over the whole sweep.
+``fetch-data`` / ``build-data``
+    Download Binance USD-M 1-minute bars from the public archive into ``data/raw/``
+    (resumable, checksum-verified), and bin them into ``data/processed/`` with a manifest of
+    every input file and a data-quality report.
 """
 
 from __future__ import annotations
@@ -46,6 +52,7 @@ from rl_execution.agents import (
 from rl_execution.config import ActionType, ExecutionConfig, RunConfig, Side
 from rl_execution.utils.config_io import load_run_config
 from rl_execution.utils.io import (
+    DATA_DIR,
     RESULTS_DIR,
     RUNS_DIR,
     ensure_dir,
@@ -872,6 +879,32 @@ def cmd_sweep(args) -> None:
     print(f"Wrote {out / 'SWEEP.md'}, sweep.csv and figures/improvement_vs_ic.png")
 
 
+# --------------------------------------------------------------------------- real data
+def cmd_fetch_data(args) -> None:
+    from rl_execution.replay.sources import binance
+
+    symbols = args.symbols or binance.DEFAULT_SYMBOLS
+    months = binance.month_range(args.start, args.end)
+    print(
+        f"Fetching {len(symbols)} symbols x {len(months)} months of 1-minute bars "
+        f"({args.start}..{args.end}) from {binance.ARCHIVE} into {args.raw_dir} ..."
+    )
+    binance.fetch_klines(symbols, args.start, args.end, Path(args.raw_dir), pause=args.pause)
+
+
+def cmd_build_data(args) -> None:
+    from rl_execution.replay.bins import build_dataset
+    from rl_execution.replay.sources import binance
+
+    symbols = args.symbols or binance.DEFAULT_SYMBOLS
+    out = Path(args.processed_dir)
+    print(f"Building {args.bin_minutes}-minute bins for {len(symbols)} symbols into {out} ...")
+    table = build_dataset(
+        Path(args.raw_dir), out, symbols, args.start, args.end, bin_minutes=args.bin_minutes
+    )
+    print(f"Wrote {len(table):,} bins, manifest.json and QUALITY.md")
+
+
 # --------------------------------------------------------------------------- entry point
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rlx", description=__doc__.split("\n\n")[0])
@@ -949,6 +982,28 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["objective_bps", "implementation_shortfall_bps"],
     )
     s.set_defaults(func=cmd_sweep)
+
+    f = sub.add_parser(
+        "fetch-data", help="download public market data (resumable, checksum-verified)"
+    )
+    f.add_argument("--source", default="binance-um", choices=["binance-um"])
+    f.add_argument("--symbols", nargs="+", default=None, help="default: the ten of the study")
+    f.add_argument("--start", default="2021-10", help="first month, YYYY-MM")
+    f.add_argument("--end", default="2026-09", help="last month, YYYY-MM")
+    f.add_argument("--raw-dir", default=str(DATA_DIR / "raw"))
+    f.add_argument("--pause", type=float, default=0.2, help="seconds between downloads")
+    f.set_defaults(func=cmd_fetch_data)
+
+    b = sub.add_parser("build-data", help="bin the raw bars; write manifest.json and QUALITY.md")
+    b.add_argument("--source", default="binance-um", choices=["binance-um"])
+    b.add_argument("--symbols", nargs="+", default=None, help="default: the ten of the study")
+    b.add_argument("--start", default="2021-10")
+    b.add_argument("--end", default="2026-09")
+    b.add_argument("--bin-minutes", type=int, default=20)
+    b.add_argument("--raw-dir", default=str(DATA_DIR / "raw"))
+    b.add_argument("--processed-dir", default=str(DATA_DIR / "processed" / "binance_um"))
+    b.set_defaults(func=cmd_build_data)
+
     return parser
 
 
