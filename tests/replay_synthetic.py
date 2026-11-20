@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -45,11 +46,22 @@ def synthetic_bins(symbols=("AAA", "BBB"), **kw):
     )
 
 
-def write_dataset(data_dir: Path, bins: pd.DataFrame, dataset: str = "binance_um") -> Path:
-    """Lay ``bins`` out like ``rlx build-data`` does (table + a minimal manifest)."""
+def write_dataset(
+    data_dir: Path,
+    bins: pd.DataFrame,
+    dataset: str = "binance_um",
+    raw_sha256: Optional[str] = None,
+) -> Path:
+    """Lay ``bins`` out like ``rlx build-data`` does (table + a minimal manifest).
+
+    ``raw_sha256`` stands for the hash of the raw files the table was binned from; by default
+    it follows the table's content, so different synthetic data counts as different raw files.
+    """
     processed = Path(data_dir) / "processed" / dataset
     processed.mkdir(parents=True, exist_ok=True)
     bins.to_parquet(processed / "bins_20m.parquet", index=False)
-    manifest = {"bins_sha256": frame_sha256(bins), "raw_sha256": "synthetic", "raw_files": []}
+    bins_hash = frame_sha256(bins)
+    raw = raw_sha256 if raw_sha256 is not None else f"synthetic-{bins_hash}"
+    manifest = {"bins_sha256": bins_hash, "raw_sha256": raw, "raw_files": []}
     (processed / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return processed

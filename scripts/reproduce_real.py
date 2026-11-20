@@ -11,11 +11,17 @@ batched engine on ``--device`` (default the CPU, a few minutes per experiment), 
 reference environment one episode at a time (``--jobs`` processes; hours for a full split).
 
 Every committed ``results/real/<run>/`` was written by ``rlx replay``; its ``meta.json``
-records the experiments, baselines, split, market options and window count, the hash of
-the binned data and the fingerprint of the episode store. This script repeats the run into
-``results/real/_reproduce/<run>/`` and compares the tables with the committed ones at
-1e-3 bps (the tolerance of ``scripts/reproduce.py``). The episode store is rebuilt from
-the local data, and its fingerprint must equal the committed one.
+records the experiments, baselines, split, market options and window count, the hashes of
+the raw files and of the binned table, and the fingerprint of the episode store. This
+script repeats the run into ``results/real/_reproduce/<run>/`` and compares the tables with
+the committed ones at 1e-3 bps (the tolerance of ``scripts/reproduce.py``).
+
+The data is identified by its raw files (``raw_sha256``: their names and checksums), which
+are the same bytes on every machine. The binned table is computed from them, and another
+platform (CPU, operating system, numpy build) can round a sum or a logarithm differently in
+the last bit, so its hash, and the fingerprint of the episode store built from it, can
+differ while the data is the same. Where the local table is bit-identical to the committed
+run's, the rebuilt store must match it exactly; otherwise the tables decide.
 
 ``--quick`` re-scores only the first 4,000 windows of the R1 run (a random sample: windows
 are stored in a fixed random order) with the tuned VecPPO and the baselines, and compares
@@ -25,8 +31,8 @@ The market data is not in the repository. Fetch and bin it first::
 
     rlx fetch-data && rlx build-data
 
-Exit status 2 if it is missing or differs from the data the results were scored on, 1 if a
-check fails.
+Exit status 2 if it is missing or comes from other raw files than the results were scored
+on, 1 if a check fails.
 """
 
 from __future__ import annotations
@@ -71,15 +77,19 @@ def committed() -> List[str]:
 
 
 def data_problem(meta: dict) -> str:
-    """Why the local data cannot reproduce ``meta`` ("" if it can)."""
+    """Why the local data cannot reproduce ``meta`` ("" if it can): it is missing, or it was
+    binned from other raw files (a result without a raw hash needs the identical table)."""
     manifest = DATA / "processed" / meta["dataset"] / "manifest.json"
     if not manifest.exists():
         return f"no binned data at {manifest.parent}; run `rlx fetch-data && rlx build-data`"
-    found = json.loads(manifest.read_text(encoding="utf-8"))["bins_sha256"]
-    if found != meta["bins_sha256"]:
+    local = json.loads(manifest.read_text(encoding="utf-8"))
+    key = "raw_sha256" if meta.get("raw_sha256") else "bins_sha256"
+    found, wanted = str(local.get(key, "")), meta[key]
+    if found != wanted:
+        what = "raw files" if key == "raw_sha256" else "binned table"
         return (
-            f"the binned data in {manifest.parent} (bins {found[:12]}...) is not what the result "
-            f"was scored on ({meta['bins_sha256'][:12]}...)"
+            f"the data in {manifest.parent} comes from other {what} ({key} {found[:12]}...) "
+            f"than the result was scored on ({wanted[:12]}...)"
         )
     return ""
 
@@ -121,8 +131,12 @@ def _rlx(args: List[str], log: Path) -> None:
         main(args)
 
 
-def rescore(name: str, jobs: int, quick: bool = False) -> Path:
-    """Repeat ``results/real/<name>`` (its quick prefix if ``quick``) into ``OUT``."""
+def rescore(name: str, jobs: int, quick: bool = False) -> Tuple[Path, str]:
+    """Repeat ``results/real/<name>`` (its quick prefix if ``quick``) into ``OUT``.
+
+    Returns the folder and a note on the data: "" when the local binned table is the
+    committed run's, bit for bit (the rebuilt store must then match too).
+    """
     meta = json.loads((REAL / name / "meta.json").read_text(encoding="utf-8"))
     problem = data_problem(meta)
     if problem:
@@ -134,19 +148,27 @@ def rescore(name: str, jobs: int, quick: bool = False) -> Path:
         args = replay_args(meta, out, jobs)
     _rlx(args, out / "replay.log")
     new_meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
-    if new_meta["store_fingerprint"] != meta["store_fingerprint"]:
+    note = ""
+    if new_meta["bins_sha256"] != meta["bins_sha256"]:
+        note = (
+            f"same raw files, binned to {new_meta['bins_sha256'][:12]}... here and "
+            f"{meta['bins_sha256'][:12]}... there (rounding differs between platforms), so "
+            "the episode store is not compared; the tables decide"
+        )
+    elif new_meta["store_fingerprint"] != meta["store_fingerprint"]:
         raise RuntimeError(
             f"the rebuilt episode store differs (fingerprint {new_meta['store_fingerprint'][:12]}"
             f"... vs {meta['store_fingerprint'][:12]}...)"
         )
     report = ["replay-report", "--results", str(out), "--quick-windows", str(QUICK_WINDOWS)]
     _rlx(report, out / "report.log")
-    return out
+    return out, note
 
 
 def check_full(name: str, tol_bps: float) -> Tuple[bool, str]:
     keys = ["regime", "strategy"]
-    ok, worst, problems, rows = True, 0.0, [], 0
+    problems: List[str] = []
+    ok, worst, rows = True, 0.0, 0
     for file, key in (("comparison.csv", keys), ("per_seed.csv", keys)):
         old = pd.read_csv(REAL / name / file)
         new = pd.read_csv(OUT / name / file)
@@ -182,13 +204,14 @@ def reproduce_one(name: str, jobs: int, tol_bps: float, quick: bool) -> Tuple[st
 
     t0 = time.time()
     try:
-        rescore(name, jobs, quick=quick)
+        _, data_note = rescore(name, jobs, quick=quick)
     except DataMissing:
         raise
     except RuntimeError as err:
         return name, False, str(err)
     ok, note = check_quick(name, tol_bps) if quick else check_full(name, tol_bps)
-    return name, ok, f"{note}, {time.time() - t0:.0f}s"
+    note = f"{note}, {time.time() - t0:.0f}s"
+    return name, ok, note + (f"\n      {data_note}" if data_note else "")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

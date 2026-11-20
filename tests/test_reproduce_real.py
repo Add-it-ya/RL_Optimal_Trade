@@ -1,10 +1,12 @@
 """scripts/reproduce_real.py: re-scoring a committed replay and checking its tables."""
 
 import importlib.util
+import json
 import shutil
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from replay_synthetic import synthetic_bins, write_dataset
@@ -79,6 +81,23 @@ def test_missing_or_different_data_exits_with_status_2(reproduce, tmp_path, monk
     write_dataset(other, synthetic_bins(start="2023-11-20", days=52, sigma_minute=0.001))
     monkeypatch.setattr(reproduce, "DATA", other)
     assert reproduce.main(["--quick"]) == 2
+
+
+def test_the_same_raw_files_binned_elsewhere_still_reproduce(reproduce, tmp_path, monkeypatch):
+    """Another machine can round the table's sums and logarithms differently in the last bit:
+    the raw files say which data it is, and the tables are compared at the tolerance."""
+    here = reproduce.DATA / "processed" / "binance_um"
+    raw = json.loads((here / "manifest.json").read_text(encoding="utf-8"))["raw_sha256"]
+    bins = pd.read_parquet(here / "bins_20m.parquet")
+    bins["ret"] = np.nextafter(bins["ret"].to_numpy(), np.inf)  # one unit in the last place
+    write_dataset(tmp_path / "elsewhere", bins, raw_sha256=raw)
+    monkeypatch.setattr(reproduce, "DATA", tmp_path / "elsewhere")
+    name, ok, note = reproduce.reproduce_one("r1", jobs=1, tol_bps=1e-3, quick=False)
+    assert ok, note
+    assert "same raw files" in note
+    meta = json.loads((reproduce.OUT / "r1" / "meta.json").read_text(encoding="utf-8"))
+    committed = json.loads((reproduce.REAL / "r1" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["bins_sha256"] != committed["bins_sha256"]
 
 
 def test_a_result_reproduces_on_the_other_engine(reproduce, monkeypatch):
