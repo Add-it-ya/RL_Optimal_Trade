@@ -1,0 +1,26 @@
+{
+  "dataset": "binance_um",
+  "split": "validation",
+  "sigma": "ewma_1d",
+  "windows": 21838,
+  "store_fingerprint": "fe875e0e4c1b6a0d07cc20c139c116a313bbf3175ad18562a138735fdd6b5aa4",
+  "bins_sha256": "5a3454c2edd2423b3376a8b7404be9e3f860f374f3ccc51fffc79e77eaa8867c",
+  "participation": {
+    "deep": {
+      "sigma_horizon_bps": 178.88543819998318,
+      "temp_bps_twap_slice": 7.5,
+      "perm_bps_total": 20.0,
+      "participation_temp": 0.13091715222459263,
+      "participation_perm_turnover_0.005": 0.09468209514352875,
+      "participation_perm_turnover_0.01": 0.11259662120804897
+    },
+    "default": {
+      "sigma_horizon_bps": 178.88543819998318,
+      "temp_bps_twap_slice": 7.5,
+      "perm_bps_total": 20.0,
+      "participation_temp": 0.13091715222459263,
+      "participation_perm_turnover_0.005": 0.09468209514352875,
+      "participation_perm_turnover_0.01": 0.11259662120804897
+    }
+  }
+}

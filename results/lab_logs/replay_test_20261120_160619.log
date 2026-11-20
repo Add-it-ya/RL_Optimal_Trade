@@ -1,0 +1,108 @@
+== replay, test split, on adminit, Fri Nov 20 04:06:19 PM IST 2026, commit 16de08a, device cuda
+== 1/5 data
+Fetching 10 symbols x 60 months of 1-minute bars (2021-10..2026-09) from https://data.binance.vision into <clone>/data/raw ...
+  25/600 files (25 downloaded, 0 already present)
+  50/600 files (50 downloaded, 0 already present)
+  75/600 files (75 downloaded, 0 already present)
+  100/600 files (100 downloaded, 0 already present)
+  125/600 files (125 downloaded, 0 already present)
+  150/600 files (150 downloaded, 0 already present)
+  175/600 files (175 downloaded, 0 already present)
+  200/600 files (200 downloaded, 0 already present)
+  225/600 files (225 downloaded, 0 already present)
+  250/600 files (250 downloaded, 0 already present)
+  275/600 files (275 downloaded, 0 already present)
+  300/600 files (300 downloaded, 0 already present)
+  325/600 files (325 downloaded, 0 already present)
+  350/600 files (350 downloaded, 0 already present)
+  375/600 files (375 downloaded, 0 already present)
+  400/600 files (400 downloaded, 0 already present)
+  425/600 files (425 downloaded, 0 already present)
+  450/600 files (450 downloaded, 0 already present)
+  475/600 files (475 downloaded, 0 already present)
+  500/600 files (500 downloaded, 0 already present)
+  525/600 files (525 downloaded, 0 already present)
+  550/600 files (550 downloaded, 0 already present)
+  575/600 files (575 downloaded, 0 already present)
+  600/600 files (600 downloaded, 0 already present)
+600 files under <clone>/data/raw/binance_um/klines_1m: 600 downloaded, 0 present
+Building 20-minute bins for 10 symbols into <clone>/data/processed/binance_um ...
+  BTCUSDT: 131,472 bins, 0 missing minutes, 3 of 5,477 windows flagged
+  ETHUSDT: 131,472 bins, 0 missing minutes, 2 of 5,477 windows flagged
+  SOLUSDT: 131,472 bins, 7,200 missing minutes, 19 of 5,477 windows flagged
+  BNBUSDT: 131,472 bins, 0 missing minutes, 2 of 5,477 windows flagged
+  XRPUSDT: 131,472 bins, 7,200 missing minutes, 19 of 5,477 windows flagged
+  DOGEUSDT: 131,472 bins, 0 missing minutes, 2 of 5,477 windows flagged
+  ADAUSDT: 131,472 bins, 0 missing minutes, 2 of 5,477 windows flagged
+  AVAXUSDT: 131,472 bins, 0 missing minutes, 2 of 5,477 windows flagged
+  LINKUSDT: 131,472 bins, 0 missing minutes, 2 of 5,477 windows flagged
+  LTCUSDT: 131,472 bins, 7,200 missing minutes, 19 of 5,477 windows flagged
+Wrote 1,314,720 bins, manifest.json and QUALITY.md
+"bins_sha256": "40a10a86df4bd59a7fd6b19f06dabce0c5d4edeafee1cfd44ecaf5d67db458ad"
+== 2/5 bring-up check (batched engine vs the numpy reference)
+torch 2.15.0+cu132, device cuda (NVIDIA RTX 4000 Ada Generation)
+store binance_um_normalised_deep_flat_sigma-ewma_1d_imb-flow_path-real_x1: 21,838 validation windows
+300 windows x 9 strategies: numpy 9.3s, batched 0.5s
+  ok  TWAP                   max diff 7.11e-15
+  ok  AlmgrenChriss          max diff 6.98e-12
+  ok  DumpAtStart            max diff 5.77e-12
+  ok  WaitThenDump           max diff 4.66e-12
+  ok  SignalRule             max diff 8.14e-12
+  ok  DoubleDQN@e1/s0        max diff 4.26e-12
+  ok  PPO@e1/s0              max diff 8.87e-06, 93 episode(s) off by > 1e-6 bps
+  ok  PPO@e1b_5m/s0          max diff 1.03e-05, 145 episode(s) off by > 1e-6 bps
+  ok  VecPPO@e1t_C/s0        max diff 7.04e-06, 86 episode(s) off by > 1e-6 bps
+READY
+== 3/5 experiments
+-- r1 16:37:08
+Replaying 5 baselines + 40 runs on 30,110 test windows x 2 directions (normalised, deep book, imbalance flow; batched on cuda) ...
+  windows 0-16,000 done of 30,110 (11s)
+  windows 16,000-30,110 done of 30,110 (21s)
+Wrote results/real/r1/episodes.parquet, schedules.csv, summary.csv and meta.json
+Next: rlx replay-report --results results/real/r1
+Wrote results/real/r1/REPORT.md, comparison.csv and per_seed.csv
+-- r1_raw 16:37:47
+Replaying 5 baselines + 40 runs on 30,110 test windows x 2 directions (raw, deep book, imbalance flow; batched on cuda) ...
+  windows 0-16,000 done of 30,110 (11s)
+  windows 16,000-30,110 done of 30,110 (22s)
+Wrote results/real/r1_raw/episodes.parquet, schedules.csv, summary.csv and meta.json
+Next: rlx replay-report --results results/real/r1_raw
+Wrote results/real/r1_raw/REPORT.md, comparison.csv and per_seed.csv
+-- r2 16:38:30
+Replaying 6 baselines + 10 runs on 30,110 test windows x 2 directions (raw, default book, imbalance flow, seasonal; batched on cuda) ...
+  windows 0-16,000 done of 30,110 (5s)
+  windows 16,000-30,110 done of 30,110 (9s)
+Wrote results/real/r2/episodes.parquet, schedules.csv, summary.csv and meta.json
+Next: rlx replay-report --results results/real/r2
+Wrote results/real/r2/REPORT.md, comparison.csv and per_seed.csv
+-- r3b_shuffled 16:38:56
+Replaying 3 baselines + 50 runs on 30,110 test windows x 2 directions (normalised, deep book, imbalance shuffled; batched on cuda) ...
+  windows 0-16,000 done of 30,110 (13s)
+  windows 16,000-30,110 done of 30,110 (25s)
+Wrote results/real/r3b_shuffled/episodes.parquet, schedules.csv, summary.csv and meta.json
+Next: rlx replay-report --results results/real/r3b_shuffled
+Wrote results/real/r3b_shuffled/REPORT.md, comparison.csv and per_seed.csv
+-- r3b 16:39:37
+Replaying 3 baselines + 50 runs on 30,110 test windows x 2 directions (normalised, deep book, imbalance flow; batched on cuda) ...
+  windows 0-16,000 done of 30,110 (13s)
+  windows 16,000-30,110 done of 30,110 (25s)
+Wrote results/real/r3b/episodes.parquet, schedules.csv, summary.csv and meta.json
+Next: rlx replay-report --results results/real/r3b
+Wrote results/real/r3b/REPORT.md, comparison.csv and per_seed.csv
+-- r4_x0.5 16:40:21
+Replaying 5 baselines + 10 runs on 30,110 test windows x 2 directions (normalised, deep book, imbalance flow; batched on cuda) ...
+  windows 0-16,000 done of 30,110 (4s)
+  windows 16,000-30,110 done of 30,110 (7s)
+Wrote results/real/r4_x0.5/episodes.parquet, schedules.csv, summary.csv and meta.json
+Next: rlx replay-report --results results/real/r4_x0.5
+Wrote results/real/r4_x0.5/REPORT.md, comparison.csv and per_seed.csv
+-- r4_x2 16:40:41
+Replaying 5 baselines + 10 runs on 30,110 test windows x 2 directions (normalised, deep book, imbalance flow; batched on cuda) ...
+  windows 0-16,000 done of 30,110 (4s)
+  windows 16,000-30,110 done of 30,110 (7s)
+Wrote results/real/r4_x2/episodes.parquet, schedules.csv, summary.csv and meta.json
+Next: rlx replay-report --results results/real/r4_x2
+Wrote results/real/r4_x2/REPORT.md, comparison.csv and per_seed.csv
+== 4/5 data diagnostics (R3a)
+Wrote results/real/diagnostics_test/DIAGNOSTICS.md and its tables
+== 5/5 archive

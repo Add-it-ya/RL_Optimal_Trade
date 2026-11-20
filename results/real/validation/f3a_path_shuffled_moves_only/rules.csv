@@ -1,0 +1,20 @@
+family,rule,statistic,value,ci_low,ci_high,p_value,verdict,p_holm
+VecPPO@e1t_C,P1,gap to AlmgrenChriss in J (bps),-0.0450926698270912,-0.10240545743875173,0.020860002127223522,0.0004,transfers,0.0012000000000000001
+VecPPO@e1t_C,P1b,shift: real gap - simulator gap (e1t_C) (bps),-0.13029969722955964,-0.2004257318496939,-0.05659361398750121,0.0012,not flagged,
+VecPPO@e1t_C,P2,median-seed L1 to AlmgrenChriss (degenerate seeds: 0),0.034252585801647334,,,,pass,
+VecPPO@e1t_C,P5,timing cost minus AlmgrenChriss's (bps),-0.1072746209941795,-0.1670684621076588,-0.050651809404683744,0.0004,below 0: times real prices profitably (check placebo F3),0.0012000000000000001
+PPO@e1b_5m,P1,gap to AlmgrenChriss in J (bps),0.21100583488248503,0.043184887172583,0.41519990513670474,0.0088,transfers,
+PPO@e1b_5m,P1b,shift: real gap - simulator gap (e1b_5m_10seed) (bps),0.010812547897609655,-0.17193797420195972,0.1883490075937366,0.884,not flagged,
+PPO@e1b_5m,P2,median-seed L1 to AlmgrenChriss (degenerate seeds: 0),0.06168438929985109,,,,pass,
+PPO@e1b_5m,P5,timing cost minus AlmgrenChriss's (bps),-0.013587095351866484,-0.17536143963649767,0.1418309351664799,0.9236,covers 0,
+PPO@e1,P1,gap to AlmgrenChriss in J (bps),0.44548915251358673,0.19311439235365882,0.7226308591234195,0.6936,inconclusive,
+PPO@e1,P1b,shift: real gap - simulator gap (e1) (bps),-0.023163890881663592,-0.170834421409611,0.127692584793755,0.754,not flagged,
+PPO@e1,P2,median-seed L1 to AlmgrenChriss (degenerate seeds: 0),0.1213654736677785,,,,fail,
+PPO@e1,P5,timing cost minus AlmgrenChriss's (bps),-0.030875449431773873,-0.15879299278869033,0.0953304825750191,0.6388,covers 0,
+DoubleDQN@e1,P1,gap to AlmgrenChriss in J (bps),1.5646041225492406,1.2577838247956283,1.8614994441557557,1.0,does not transfer,
+DoubleDQN@e1,P1b,shift: real gap - simulator gap (e1) (bps),-0.16936904312843976,-0.442477802004909,0.08050162490487467,0.2068,not flagged,
+DoubleDQN@e1,P2,median-seed L1 to AlmgrenChriss (degenerate seeds: 0),0.21122779644183853,,,,fail,
+DoubleDQN@e1,P5,timing cost minus AlmgrenChriss's (bps),-0.06844645368103697,-0.2906817122943226,0.1593496541233436,0.5636,covers 0,
+baselines,P3a,sd(IS) AlmgrenChriss / TWAP,0.7282924296297766,0.7232566946114051,0.7333842041429293,,risk reduction holds,
+baselines,P3b,sd(IS of TWAP) / the model's 99.4 bps,1.058806147745711,1.0137932905122413,1.107278282746597,,reference value (validation),
+baselines,P4,mean + lambda var of IS: AlmgrenChriss - TWAP (bps),-4.744107037881911,-5.487488827645382,-4.088126704572523,0.0004,"negative (AlmgrenChriss better, as expected)",0.0012000000000000001

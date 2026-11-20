@@ -67,6 +67,14 @@ results/lab_logs/*
 !results/lab_logs/phase4_20261030_110835.log
 !results/lab_logs/tuning_20261030_122940.log
 !results/lab_logs/e2_tuned_20261030_145110.log
+!results/lab_logs/replay_test_20261120_160619.log
+# The real-data replay behind REAL_DATA.md: the reports, tables and metadata of the test runs
+# and of the validation rehearsal, not their per-episode tables, figures or reproductions
+# (scripts/reproduce_real.py regenerates them from the market data).
+!results/real/
+results/real/**/episodes.parquet
+results/real/**/figures/
+results/real/_reproduce/
 # lab output bundles (scripts/lab/pack_results.*)
 lab_results_*
 
