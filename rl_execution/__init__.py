@@ -11,6 +11,9 @@ loosely-coupled sub-packages:
 * :mod:`rl_execution.backtest`    -- a uniform backtesting engine for any policy.
 * :mod:`rl_execution.experiments` -- market-regime presets and the cross-regime runner.
 * :mod:`rl_execution.training`    -- training and run-folder persistence.
+* :mod:`rl_execution.vec`         -- the batched torch environment (GPU path) and VecPPO.
+* :mod:`rl_execution.replay`      -- the real-data replay (market data, episode stores, engines,
+  statistics and reports).
 * :mod:`rl_execution.viz`         -- plotting utilities.
 
 The simulation layers (everything except :mod:`rl_execution.agents`) depend only on
@@ -33,7 +36,7 @@ from rl_execution.config import (
     Side,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "MarketConfig",

@@ -37,15 +37,51 @@ def test_each_result_points_at_runs_whose_weights_match(result):
         assert group["vs_AlmgrenChriss"].mean() == pytest.approx(row["vs_AlmgrenChriss"])
 
 
-@pytest.mark.skipif(not RESULTS, reason="no committed results in this checkout")
-def test_results_figures_draw_from_the_committed_tables(tmp_path, monkeypatch):
+def _make_figures():
     spec = importlib.util.spec_from_file_location(
         "make_figures", ROOT / "scripts" / "make_figures.py"
     )
     figures = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(figures)
+    return figures
+
+
+@pytest.mark.skipif(not RESULTS, reason="no committed results in this checkout")
+def test_results_figures_draw_from_the_committed_tables(tmp_path, monkeypatch):
+    figures = _make_figures()
     monkeypatch.setattr(figures, "FIGURES", tmp_path)
     figures.setup(figures.THEMES["dark"])
     for draw in figures.FIGS:
         assert draw(figures.THEMES["dark"], "dark").stat().st_size > 10_000
     assert len(list(tmp_path.glob("*-dark.png"))) == len(figures.FIGS)
+
+
+REAL = ROOT / "results" / "real"
+REPLAYS = sorted(
+    p.parent
+    for p in REAL.glob("*/meta.json")
+    if json.loads(p.read_text(encoding="utf-8")).get("kind") == "replay"
+)
+
+
+@pytest.mark.skipif(not REPLAYS, reason="no committed replay results in this checkout")
+@pytest.mark.parametrize("result", REPLAYS, ids=lambda p: p.name)
+def test_each_replay_was_scored_on_the_test_split_from_a_clean_commit(result):
+    meta = json.loads((result / "meta.json").read_text(encoding="utf-8"))
+    assert meta["split"] == "test" and meta["code"]["git_dirty"] is False
+    table = pd.read_csv(result / "comparison.csv")
+    seeds = pd.read_csv(result / "per_seed.csv")
+    assert {"day_ci_low", "day_ci_high", "timing_vs_AlmgrenChriss"} <= set(table.columns)
+    for agent, group in seeds.groupby("agent"):
+        row = table[table["strategy"] == agent].iloc[0]
+        assert group["vs_AlmgrenChriss"].mean() == pytest.approx(row["vs_AlmgrenChriss"])
+
+
+@pytest.mark.skipif(not REPLAYS, reason="no committed replay results in this checkout")
+def test_real_data_figures_draw_from_the_committed_tables(tmp_path, monkeypatch):
+    figures = _make_figures()
+    monkeypatch.setattr(figures, "FIGURES", tmp_path)
+    figures.setup(figures.THEMES["light"])
+    for draw in figures.REAL_FIGS:
+        assert draw(figures.THEMES["light"], "light").stat().st_size > 10_000
+    assert len(list(tmp_path.glob("real_*.png"))) == len(figures.REAL_FIGS)

@@ -9,11 +9,12 @@
 
 ---
 
-## Where things stand (v0.2)
+## Where things stand (v0.3)
 
-**All five phases are done.** The full results, with tables, figures and how to re-check
-them, are in [RESULTS.md](RESULTS.md); this page keeps the plan and a summary of what each
-phase found.
+**All six phases are done.** The simulator results, with tables, figures and how to re-check
+them, are in [RESULTS.md](RESULTS.md), and the policies on real market data in
+[REAL_DATA.md](REAL_DATA.md); this page keeps the plan and a summary of what each phase
+found.
 Phase 1 brought the calibrated market, the exact
 objective, the TWAP-relative action, the cleaner observation and the null baselines.
 Phase 2 brought vectorised PPO, DoubleDQN fixes, O(1) rewards and checkpoint selection on
@@ -83,6 +84,21 @@ environments per rollout (4,096) for 50M steps, ends **+0.09 bps** from the opti
 0.025–0.05 the learned policy still trails `SignalRule` (by 0.15 and 0.34 bps), and it now
 pulls ahead from IC 0.10 (+0.43). Both are exploratory and reported next to the
 pre-registered results, not in their place.
+
+**Phase 6 result** (the committed policies on real market data, read against rules
+pre-registered before the test period was scored; 30,110 windows of 2024–2026 crypto futures
+prices, each scored as a sell and as its mirror-image buy). On real price paths, rescaled to
+the training volatility, the tuned VecPPO ends **+0.06 bps** from Almgren-Chriss (95% CI
+0.03–0.10, days and seeds resampled), against +0.09 on the simulator. Every E1 policy keeps
+its simulator gap to within 0.1 bps, and none gains or loses by reacting to the real path.
+Almgren-Chriss's risk reduction holds (sd ratio 0.74, simulator 0.73), but real costs have
+far heavier tails: one episode in a thousand costs more than 456 bps, against 246 on the
+simulator. The order-flow signal the simulator assumes is absent at 20 minutes (IC −0.007
+against 0.075), so the E2 policies, trained to use one, lose 1.7–4.3 bps. At the real
+volatility scale, policies trained at one volatility keep their pace and lose 7–11 bps in the
+most volatile windows. The domain-randomised E3 policy trails the volatility-aware optimum
+by 2.9 bps even inside its training band. The trader's own impact remains the simulator's
+model (at half or twice its size the tuned policy loses 0.7–0.9 bps).
 
 The lean core is done: Brownian-only market dynamics, PPO and DQN / Double DQN, one
 `rlx train | evaluate | report` command line, and run folders whose weights are pinned by a
@@ -226,7 +242,35 @@ robustness and throughput figures; a "what went wrong in v0.1" section. The weig
 reported run (~16 MB) and the evaluation tables are committed with their hashes, and
 `scripts/reproduce.py` re-scores them and checks the tables to 1e-3 bps.
 
+## Phase 6: the trained policies on real market data
+
+**Done: [REAL_DATA.md](REAL_DATA.md)**, against the
+[pre-registration](docs/prereg/real_data_replay.md) committed before the test period was
+scored.
+
+- **Counterfactual replay.** The simulator draws the exogenous market before the first
+  action and adds the trader's own impact on top, so a real path can take the simulated
+  one's place: real prices and order flow, causal volatility forecasts, the simulator's
+  impact model. `ExecutionEnv` gained one hook (`_make_market`) and nothing else changed; the
+  policies are not retrained.
+- **Data.** Binance USD-M perpetual futures, 1-minute bars from the public archive (10
+  symbols, October 2021 to September 2026, checksummed). Validation (2022–2023) was used to
+  build the pipeline, choose the volatility forecast and rehearse; test (2024 to September
+  2026) was scored once, from the pre-registration's commit.
+- **Experiments and rules.** R1 (E1 policies, normalised and raw prices), R2 (E3's policy
+  against `AlmgrenChrissTV`, the optimum under a time-varying volatility forecast), R3 (the
+  real order-flow signal, and the E2 policies on it, with a shuffled-signal control), R4
+  (own impact at 0.5× and 2×); reading rules P1–P7; intervals resampling calendar days and
+  training seeds; falsification checks of the replay itself (exact reproduction of the
+  simulator from its own paths, no look-ahead, placebos, a Brownian null).
+- **Kept honest.** The test results were committed as they came back from the lab, every
+  rule is reported as it came out, the one departure from the pre-registration (the binned
+  table's hash; same raw files, last-bit rounding) is stated, and what was looked at after
+  the results is labelled exploratory. The replay cannot test the impact model, order
+  placement or live trading.
+
 ## Out of scope for now
 
-Validation on real limit-order-book data, multi-agent interaction, and live or paper
-trading. Each is worth doing once the results above hold.
+Real limit-order-book data (order placement, queue position, latency), a tested impact
+model (that needs real fills of real parent orders), multi-agent interaction, and live or
+paper trading.

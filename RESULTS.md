@@ -371,7 +371,9 @@ python scripts/make_figures.py
 ## Limits
 
 - It is a simulator. The calibration targets realistic magnitudes, but no number here is a
-  forecast of live trading costs. The out-of-scope next step is real order-book data.
+  forecast of live trading costs. [REAL_DATA.md](REAL_DATA.md) replays the same policies on
+  real price paths (they hold up; the order-flow signal assumed here is absent in that
+  market); real order-book data is the next step.
 - The VecPPO results are exploratory. The tuning study was designed to avoid choosing on the
   test block, but they come after E1 and E2 and should be read as "what this code can reach",
   not as pre-registered claims.

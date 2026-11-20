@@ -4,7 +4,53 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0]
+
+### Added: the trained policies on real market data (roadmap Phase 6)
+- **`REAL_DATA.md`**: the committed policies and the baselines replayed on 30,110 windows of
+  2024–2026 Binance futures data and read against a pre-registration. R1: the E1 policies
+  on normalised and raw prices, next to their simulator results. R2: E3's policy against a
+  volatility-aware optimum, by volatility band. R3: the real order-flow signal, and the E2
+  policies on it against a shuffled-signal control. R4: own impact at 0.5× and 2×. Also the
+  data against the simulator, the departures from the pre-registration, limits, and how to
+  reproduce. Six figures, light and dark.
+- **`docs/prereg/real_data_replay.md`**: what is run, how it is measured and how each result
+  is read, committed before the test period was scored.
+- **`rl_execution/replay/`**, the replay. `sources/binance.py` fetches the public 1-minute
+  bars and checks every file against its published SHA-256. `bins.py` and `schema.py` cut
+  20-minute bins and report data quality. `forecasts.py` makes causal volatility forecasts
+  (chosen by QLIKE on validation) and the order-flow feature. `episodes.py` builds stores of
+  windows: normalised or raw prices, mirror pairs, shuffled-signal and shuffled-path
+  placebos. `env.py` replays a stored window through the unchanged `ExecutionEnv`.
+  `runner.py` (one episode at a time, the reference) and `batched.py` (the GPU path's batched
+  environment, on a CPU or a GPU) score policies and baselines. `stats.py`, `report.py` and
+  `diagnostics.py` provide intervals that resample calendar days and training seeds, the
+  reading rules, the cost decomposition, and the real data against the simulator's.
+- **CLI**: `rlx fetch-data`, `rlx build-data`, `rlx replay`, `rlx replay-report`,
+  `rlx data-report`.
+- **`AlmgrenChrissTV`**: the Almgren-Chriss optimum when the volatility forecast varies within
+  the horizon (a tridiagonal solve), equal to `AlmgrenChriss` at constant volatility.
+- **`scripts/reproduce_real.py`**: repeats each committed replay from its `meta.json` and
+  checks the tables at 1e-3 bps. It identifies the data by its raw files: the binned table
+  can differ in the last bit between platforms, and does between the lab machine and the
+  laptop.
+- **`scripts/lab/run_replay.sh`, `scripts/lab/check_replay.py`**: the whole study on a GPU
+  machine (data, a check of the batched engine against the reference on real windows, the
+  experiments, the diagnostics, one archive to bring back).
+- **`scripts/make_figures.py`** draws the `REAL_DATA.md` figures too (`--only real`), and
+  `--compute-tails` derives the shortfall tails they plot (`results/real/is_tails.csv`).
+- The results behind `REAL_DATA.md` are committed under `results/real/` (reports, tables and
+  metadata, no per-episode tables), with the validation rehearsal and the lab's console log.
+- A `data` extra (`pyarrow`), also in `dev` and `requirements.txt`.
+
+### Changed
+- `ExecutionEnv.reset` builds its market through a new `_make_market` method, which the
+  replay overrides. Nothing else in the environment changed, and every simulator result is
+  as before.
+- The changelog's former `[Unreleased]` section is now `[0.2.0]`, the version those changes
+  were released as.
+
+## [0.2.0]
 
 ### Added: results and write-up (roadmap Phase 5)
 - **`RESULTS.md`**: E1, E2, E3 and the GPU path, with tables (objective, mean / sd / CVaR95

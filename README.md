@@ -6,8 +6,9 @@ inventory to sell (or buy) into a simulated limit order book, so as to minimise 
 shortfall, market impact and inventory risk. It is benchmarked against the classical
 strategies used on trading desks, including the closed-form **Almgren-Chriss** optimum.
 
-> **Results (v0.2): [RESULTS.md](RESULTS.md).** On a recalibrated simulator, with 10 training
-> seeds per configuration and 5,000 held-out test episodes:
+> **Results (v0.3): [RESULTS.md](RESULTS.md) on the simulator, [REAL_DATA.md](REAL_DATA.md)
+> on real market data.** On a recalibrated simulator, with 10 training seeds per
+> configuration and 5,000 held-out test episodes:
 >
 > - With no signal, PPO recovers the closed-form Almgren-Chriss optimum to within
 >   **0.09 bps** (95% CI 0.05–0.12) on a 28.9 bps objective after a GPU tuning study
@@ -20,8 +21,18 @@ strategies used on trading desks, including the closed-form **Almgren-Chriss** o
 > - A batched GPU copy of the environment runs ~29M steps/s and matches the reference to
 >   1e-12.
 >
-> The weights and tables behind every number are committed; `scripts/reproduce.py`
-> re-scores them. The v0.1 results were withdrawn after an audit
+> Replayed through the same environment on 30,110 windows of real 2024–2026 crypto futures
+> prices (pre-registered, scored once):
+>
+> - The tuned policy stays **+0.06 bps** from the Almgren-Chriss optimum (95% CI 0.03–0.10;
+>   simulator +0.09), and no policy gains or loses by reacting to real price paths.
+> - The order-flow signal the simulator assumes is absent at a 20-minute horizon (IC −0.007
+>   against 0.075); the policies trained to use one lose 1.7–4.3 bps.
+> - The trader's own market impact is still the simulator's model, bracketed at half and
+>   twice its size.
+>
+> The weights and tables behind every number are committed; `scripts/reproduce.py` and
+> `scripts/reproduce_real.py` re-score them. The v0.1 results were withdrawn after an audit
 > ([what went wrong](RESULTS.md#what-went-wrong-in-v01-and-how-it-was-found)); see
 > [ROADMAP.md](ROADMAP.md) for the plan.
 
@@ -39,6 +50,7 @@ strategies used on trading desks, including the closed-form **Almgren-Chriss** o
 | **Baselines** | **TWAP**, **VWAP**, **Almgren-Chriss** (closed-form optimum), plus the nulls an agent must beat: **DumpAtStart**, **WaitThenDump** and **SignalRule** (AC pace tilted by the book signal, one coefficient fitted on validation seeds). |
 | **RL agents** | **PPO** (Stable-Baselines3) and **DQN / Double DQN** written from scratch in PyTorch. |
 | **GPU path** | A **batched PyTorch environment** that steps thousands of episodes at once (CPU or GPU), checked step by step against the reference environment, and a compact **PPO** that trains on it (`rlx train --agent vecppo`). Trained actors are scored on the reference environment like every other run. |
+| **Real-data replay** | Binance USD-M 1-minute bars from the public archive (checksummed), cut into 20-minute windows and replayed through the unchanged environment: **real price paths and order flow**, causal volatility forecasts, and the simulator's impact model on top. A batched replay engine for CPU or GPU, intervals that resample calendar days and training seeds, and reading rules fixed in a **pre-registration** before the test period was scored. |
 | **Evaluation** | Every strategy runs on the same pre-drawn market paths (**common random numbers**), so comparisons are paired. Bootstrap CIs with the **training seed as the unit of analysis**, and **Holm** correction across all comparisons. |
 | **Reproducibility** | Each run folder records its config, git SHA, library versions and the **SHA-256 of its weights**; loading refuses weights that don't match. |
 
@@ -109,6 +121,35 @@ results = compare_strategies(factory, {"TWAP": TWAP(), "AC": AlmgrenChriss()},
 print(paired_is_table(results, benchmark="TWAP", block=2))
 ```
 
+### Real market data
+
+```bash
+pip install -e ".[rl,dev,data]"
+```
+```bash
+rlx fetch-data
+```
+```bash
+rlx build-data
+```
+```bash
+rlx replay --experiment e1t_C --split validation --out results/real/try
+```
+```bash
+rlx replay-report --results results/real/try
+```
+
+- `rlx fetch-data` downloads the public 1-minute bars (600 monthly files, about 1 GB, every
+  checksum verified) into `data/`, which git ignores; `rlx build-data` cuts them into
+  20-minute bins and writes a data-quality report.
+- `rlx replay` scores committed policies and the baselines on real windows
+  (`--engine batched --device cuda` on a GPU), and `rlx replay-report` writes the report with
+  the pre-registered reading rules. `rlx data-report` compares real windows with the
+  simulator's: tails, clustering, intraday volatility, the order-flow signal's IC.
+- The test period (2024 onwards) was scored once, as pre-registered in
+  [docs/prereg/](docs/prereg/real_data_replay.md); [REAL_DATA.md](REAL_DATA.md) has the
+  results, and `scripts/lab/run_replay.sh` runs the whole study on a GPU machine.
+
 ---
 
 ## 🧱 Project structure
@@ -129,14 +170,22 @@ rl_execution/
 ├── experiments/          # regime presets, domain randomisation, cross-regime runner
 ├── viz/                  # plotting
 ├── vec/                  # batched torch env (GPU path) + the PPO that trains on it
+├── replay/               # real-data replay: Binance bars → 20-minute bins → forecasts →
+│                         #   episode stores; replay env, batched engine, statistics, reports
 ├── training.py           # training + run folders (config, weights, provenance)
-└── cli.py                # rlx train | evaluate | report | sweep
+└── cli.py                # rlx train | evaluate | report | sweep | fetch-data | build-data |
+                          #     replay | replay-report | data-report
 scripts/    calibrate.py, bench_throughput.py, brownian_demo.py,
-            reproduce.py (re-score the committed runs), make_figures.py (RESULTS.md figures)
-scripts/lab/  setup, bring-up check, the Phase 4 run and the tuning study for a GPU machine
+            reproduce.py (re-score the committed runs), reproduce_real.py (the same for the
+            real-data replay), make_figures.py (RESULTS.md and REAL_DATA.md figures)
+scripts/lab/  setup, bring-up checks, the Phase 4 run, the tuning study and the real-data
+            replay for a GPU machine
 config/     default.yaml
-runs/, results/  the runs and evaluations behind RESULTS.md (weights, configs, tables)
-docs/figures/    RESULTS.md figures (light and dark)
+runs/, results/  the runs and evaluations behind RESULTS.md (weights, configs, tables);
+            results/real/ the replay behind REAL_DATA.md
+docs/figures/    RESULTS.md and REAL_DATA.md figures (light and dark)
+docs/prereg/     the real-data pre-registration
+data/       market data for the replay (git-ignored; `rlx fetch-data`, `rlx build-data`)
 tests/      pytest suite
 ```
 
@@ -223,7 +272,10 @@ information coefficient ~0.075, per-step R² under 1%). Any edge a learned polic
 only as meaningful as that calibration: report improvements together with the signal
 strength that produced them, compare against `SignalRule` (the two-line way to use the same
 signal), and use `abm_ac_optimal` (no signal) to check that a learner recovers the known
-optimum. The simulator is a research tool, not a P&L forecast.
+optimum. The simulator is a research tool, not a P&L forecast. On real crypto futures data
+the order-flow signal turns out to be absent at the 20-minute horizon
+([REAL_DATA.md](REAL_DATA.md)): the E2 results say what a signal of a given strength would
+be worth, not that one exists there.
 
 ## ✅ Testing
 
@@ -238,10 +290,18 @@ VecPPO; `--all` for everything):
 python scripts/reproduce.py --quick
 ```
 
+The real-data results need the market data first (`rlx fetch-data && rlx build-data`);
+`--all` re-scores every committed replay, `--device cuda` on a GPU:
+
+```bash
+python scripts/reproduce_real.py --quick
+```
+
 ## 📦 Requirements
 
 Python ≥ 3.10; numpy / pandas / scipy / gymnasium / matplotlib / seaborn, plus `torch` and
-`stable-baselines3` for the agents (the `rl` extra). See `requirements.txt`.
+`stable-baselines3` for the agents (the `rl` extra) and `pyarrow` for the real-data replay
+(the `data` extra). See `requirements.txt`.
 
 ## License
 

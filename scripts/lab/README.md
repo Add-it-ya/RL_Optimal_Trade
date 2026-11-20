@@ -199,8 +199,7 @@ ends with `check_gpu.py`, which must say `READY`.
 them (`rlx build-data`). If the lab network blocks the archive, copy `data/raw/` from the
 laptop into the clone first; the fetch step then only verifies the files. Keep 3 GB free.
 
-**The pre-registered test run** (once, after the pre-registration is committed; about 10
-minutes on a GPU):
+**The pre-registered test run** (once, after the pre-registration is committed):
 
 ```bash
 source .venv/bin/activate && SPLIT=test bash scripts/lab/run_replay.sh
@@ -213,6 +212,22 @@ stops unless they agree (`READY`); runs the experiments R1, R1-raw, R2, R3b and 
 their reports; writes the data diagnostics (R3a); and packs
 `lab_results_<host>_<date>_replay_test.tar.gz` with the tables, reports, logs and the data
 manifest. `INCLUDE_EPISODES=1` also packs the per-episode files (about 1 GB).
+
+It was run on 20 November 2026 from `16de08a` (35 minutes, most of it the download; the
+seven replays took about four). Its results are committed in `results/real/` and written up
+in `REAL_DATA.md`, and it is not repeated.
+
+**Re-checking the committed results** (any time; the clone that scored the test period
+already has the data):
+
+```bash
+git pull && source .venv/bin/activate && python scripts/reproduce_real.py --all --device cuda
+```
+
+It repeats each committed replay from its `meta.json` and compares the tables at 1e-3 bps
+(`--quick`: the tuned VecPPO and the baselines on R1's first 4,000 windows). In that clone
+the binned table is the one the results were scored on, bit for bit, so the rebuilt episode
+stores must match exactly as well.
 
 **The validation dry run** (`SPLIT=validation`) runs the same experiments on the development
 split, plus the path-shuffling placebo and a repeat run that must give identical files. It
